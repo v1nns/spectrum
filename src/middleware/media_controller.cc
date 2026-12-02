@@ -590,6 +590,16 @@ void MediaController::NotifyStreamUsage(uint64_t bytes) {
 
 /* ********************************************************************************************** */
 
+void MediaController::NotifySongReplaced(const model::UrlReplacement& replacement) {
+  auto dispatcher = GetDispatcher();
+  if (!dispatcher) return;
+
+  // Notify all blocks to use the new URL from now on (e.g. saved playlists)
+  dispatcher->SendEvent(interface::CustomEvent::ReplaceSongUrl(replacement));
+}
+
+/* ********************************************************************************************** */
+
 void MediaController::ProcessClearAnimation(const std::vector<double>& data) {
   auto dispatcher = GetDispatcher();
   if (!dispatcher) return;

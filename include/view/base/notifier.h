@@ -11,6 +11,7 @@
 #include "model/application_error.h"
 #include "model/audio_output.h"
 #include "model/song.h"
+#include "model/stream_info.h"
 
 namespace interface {
 
@@ -89,6 +90,13 @@ class Notifier {
    * @param bytes Number of bytes read
    */
   virtual void NotifyStreamUsage(uint64_t bytes) = 0;
+
+  /**
+   * @brief Notify UI that URL from current song was replaced by another one with the same song (as
+   * its video is not available anymore), so playlists use the new one from now on
+   * @param replacement Previous URL and the one played instead
+   */
+  virtual void NotifySongReplaced(const model::UrlReplacement& replacement) = 0;
 };
 
 }  // namespace interface

@@ -20,6 +20,7 @@ struct ContentVisitor {
   void operator()(const model::RepeatMode& m) const { out << m; }
   void operator()(const model::RemoteRequest& r) const { out << r; }
   void operator()(const model::AudioOutput& o) const { out << o; }
+  void operator()(const model::UrlReplacement& r) const { out << r; }
   void operator()(const model::Song& s) const { out << s; }
   void operator()(const model::Volume& v) const { out << v; }
   void operator()(const model::Song::CurrentInformation& i) const { out << i; }
@@ -88,6 +89,10 @@ std::ostream& operator<<(std::ostream& out, const CustomEvent::Identifier& i) {
 
     case CustomEvent::Identifier::UpdateStreamUsage:
       out << "UpdateStreamUsage";
+      break;
+
+    case CustomEvent::Identifier::ReplaceSongUrl:
+      out << "ReplaceSongUrl";
       break;
 
     case CustomEvent::Identifier::NotifyFileSelection:
@@ -316,6 +321,16 @@ CustomEvent CustomEvent::UpdateStreamUsage(uint64_t bytes) {
       .type = Type::FromAudioThreadToInterface,
       .id = Identifier::UpdateStreamUsage,
       .content = bytes,
+  };
+}
+
+/* ********************************************************************************************** */
+
+CustomEvent CustomEvent::ReplaceSongUrl(const model::UrlReplacement& replacement) {
+  return CustomEvent{
+      .type = Type::FromAudioThreadToInterface,
+      .id = Identifier::ReplaceSongUrl,
+      .content = replacement,
   };
 }
 

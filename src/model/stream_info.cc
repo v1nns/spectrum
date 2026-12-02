@@ -39,4 +39,18 @@ std::string to_string(const StreamInfo& arg) {
   return std::move(ss).str();
 }
 
+/* ********************************************************************************************** */
+
+//! UrlReplacement pretty print
+std::ostream& operator<<(std::ostream& out, const UrlReplacement& r) {
+  out << "{previous:" << std::quoted(r.previous) << ", current:" << std::quoted(r.current) << "}";
+  return out;
+}
+
+/* ********************************************************************************************** */
+
+bool operator==(const UrlReplacement& lhs, const UrlReplacement& rhs) {
+  return std::tie(lhs.previous, lhs.current) == std::tie(rhs.previous, rhs.current);
+}
+
 }  // namespace model

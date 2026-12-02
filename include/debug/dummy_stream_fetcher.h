@@ -59,6 +59,14 @@ class DummyStreamFetcher : public web::StreamFetcher {
   bool Forget(const model::Song& song) override { return false; }
 
   /**
+   * @brief Search for other videos with the same song
+   * @return Always success, without finding anything
+   */
+  error::Code FindAlternatives(const model::Song&, std::vector<std::string>&) override {
+    return error::kSuccess;
+  }
+
+  /**
    * @brief Check if stream fetcher is available
    * @return Always true
    */

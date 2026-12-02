@@ -6,6 +6,9 @@
 #ifndef INCLUDE_WEB_BASE_STREAM_FETCHER_H_
 #define INCLUDE_WEB_BASE_STREAM_FETCHER_H_
 
+#include <string>
+#include <vector>
+
 #include "model/application_error.h"
 #include "model/song.h"
 
@@ -54,6 +57,15 @@ class StreamFetcher {
    * (it was the one kept from a previous call), otherwise false
    */
   virtual bool Forget(const model::Song& song) = 0;
+
+  /**
+   * @brief Search for other videos with the same song (from its artist and title), to be played
+   * when the one from its URL is not available anymore
+   * @param song Song with a streaming URL (which is never among the ones found)
+   * @param urls URLs found, from the best match to the worst one (out)
+   * @return Error code from operation (success even when nothing is found)
+   */
+  virtual error::Code FindAlternatives(const model::Song& song, std::vector<std::string>& urls) = 0;
 };
 
 }  // namespace web

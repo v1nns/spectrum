@@ -18,6 +18,8 @@ class StreamFetcherMock final : public web::StreamFetcher {
   MOCK_METHOD(void, Finish, (), (override));
   MOCK_METHOD(error::Code, ExtractInfo, (model::Song&), (override));
   MOCK_METHOD(bool, Forget, (const model::Song&), (override));
+  MOCK_METHOD(error::Code, FindAlternatives, (const model::Song&, std::vector<std::string>&),
+              (override));
 };
 
 }  // namespace

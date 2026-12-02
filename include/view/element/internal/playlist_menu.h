@@ -12,6 +12,7 @@
 #include "ftxui/component/event.hpp"
 #include "ftxui/dom/elements.hpp"
 #include "model/playlist.h"
+#include "model/stream_info.h"
 #include "view/element/internal/base_menu.h"
 #include "view/element/style.h"
 #include "view/element/text_animation.h"
@@ -71,8 +72,15 @@ class PlaylistMenu : public BaseMenu<PlaylistMenu> {
    */
   ~PlaylistMenu() override = default;
 
-  //! Getter for entries without internal state
+  //! Getter for all entries without internal state (not only the ones filtered by search)
   model::Playlists GetEntries() const;
+
+  /**
+   * @brief Replace URL from every song that uses the previous one (in all playlists)
+   * @param replacement Previous URL and the one to use instead
+   * @return true if any song was changed, otherwise false
+   */
+  bool ReplaceSongUrl(const model::UrlReplacement& replacement);
 
   /* ******************************************************************************************** */
   //! Mandatory API implementation

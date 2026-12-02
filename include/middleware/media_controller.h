@@ -290,6 +290,12 @@ class MediaController : public audio::Notifier, public interface::Notifier {
    */
   void NotifyStreamUsage(uint64_t bytes) override;
 
+  /**
+   * @brief Notify UI that URL from current song was replaced by another one with the same song
+   * @param replacement Previous URL and the one played instead
+   */
+  void NotifySongReplaced(const model::UrlReplacement& replacement) override;
+
   /* ******************************************************************************************** */
   //! Audio analysis
  private:

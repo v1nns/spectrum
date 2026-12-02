@@ -32,12 +32,15 @@ using ::testing::_;
 using ::testing::AllOf;
 using ::testing::AnyNumber;
 using ::testing::AtMost;
+using ::testing::DoAll;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
 using ::testing::InSequence;
 using ::testing::Invoke;
+using ::testing::Optional;
 using ::testing::Return;
+using ::testing::SetArgReferee;
 using ::testing::StrEq;
 
 using testing::TestSyncer;
@@ -3569,6 +3572,142 @@ TEST_F(PlayerTest, StopPlaylistWhenSongsFromUrlAreRefused) {
     // Closing error dialog must not play anything else, as playlist was stopped
     syncer.WaitForStep(2);
     player_ctl->DequeueNextSong();
+    player_ctl->Exit();
+  };
+
+  testing::RunAsyncTest({player, client});
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(PlayerTest, PlayAnotherVideoWhenSongIsNotAvailable) {
+  const std::string unavailable = "https://www.youtube.com/watch?v=unavailable";
+  const std::string blocked = "https://www.youtube.com/watch?v=blocked";
+  const std::string found = "https://www.youtube.com/watch?v=found";
+
+  model::Playlist playlist = model::Playlist{
+      .index = 0,
+      .name = "Outsider house",
+      .songs = {model::Song{.artist = "wiv",
+                            .title = "i love u.",
+                            .stream_info = model::StreamInfo{.base_url = unavailable}}},
+  };
+
+  auto with_url = [](const std::string& url) {
+    return Field(&model::Song::stream_info, Optional(Field(&model::StreamInfo::base_url, url)));
+  };
+
+  auto player = [&](TestSyncer& syncer) {
+    auto playback = GetPlayback();
+    auto decoder = GetDecoder();
+    auto fetcher = GetStreamFetcher();
+
+    EXPECT_CALL(*notifier, NotifySongInformation(_)).Times(AnyNumber());
+    EXPECT_CALL(*notifier, NotifySongState(_)).Times(AnyNumber());
+    EXPECT_CALL(*notifier, ClearSongInformation(_)).Times(AnyNumber());
+    EXPECT_CALL(*playback, Prepare()).WillRepeatedly(Return(error::kSuccess));
+    EXPECT_CALL(*decoder, ClearCache()).Times(AnyNumber());
+
+    InSequence seq;
+
+    // Video from song is not available anymore, so other videos with the same song are tried (from
+    // its artist and title), until one of them can be played
+    EXPECT_CALL(*fetcher, ExtractInfo(with_url(unavailable)))
+        .WillOnce(Return(error::kStreamUnavailable));
+    EXPECT_CALL(*fetcher, Forget(_)).WillOnce(Return(false));
+
+    EXPECT_CALL(*fetcher, FindAlternatives(AllOf(Field(&model::Song::artist, "wiv"),
+                                                 Field(&model::Song::title, "i love u.")),
+                                           _))
+        .WillOnce(DoAll(SetArgReferee<1>(std::vector<std::string>{blocked, found}),
+                        Return(error::kSuccess)));
+
+    EXPECT_CALL(*fetcher, ExtractInfo(with_url(blocked)))
+        .WillOnce(Return(error::kStreamUnavailable));
+    EXPECT_CALL(*fetcher, ExtractInfo(with_url(found))).WillOnce(Return(error::kSuccess));
+
+    // User is told about it, and so is UI (to use the new URL from now on)
+    EXPECT_CALL(*notifier, NotifySongReplaced(model::UrlReplacement{.previous = unavailable,
+                                                                    .current = found}));
+    EXPECT_CALL(*notifier, NotifyError(Eq(error::kStreamReplaced), _));
+
+    EXPECT_CALL(*decoder, Open(with_url(found))).WillOnce(Return(error::kSuccess));
+    EXPECT_CALL(*decoder, Decode(_, _)).WillOnce(Return(error::kSuccess));
+
+    // When played again, song from playlist already uses the new URL
+    EXPECT_CALL(*fetcher, ExtractInfo(with_url(found))).WillOnce(Return(error::kSuccess));
+    EXPECT_CALL(*decoder, Open(with_url(found))).WillOnce(Return(error::kSuccess));
+    EXPECT_CALL(*decoder, Decode(_, _))
+        .WillOnce(Invoke([&](int dummy, audio::Decoder::AudioCallback callback) {
+          syncer.NotifyStep(2);
+          syncer.WaitForStep(3);
+
+          // Exit
+          int64_t position = 0;
+          EXPECT_FALSE(callback(0, 0, 0, 0, position));
+          return error::kSuccess;
+        }));
+
+    // Notify that expectations are set, and run audio loop
+    syncer.NotifyStep(1);
+    RunAudioLoop();
+  };
+
+  auto client = [&](TestSyncer& syncer) {
+    auto player_ctl = GetAudioControl();
+    syncer.WaitForStep(1);
+    player_ctl->SetRepeatMode(model::RepeatMode::All);
+    player_ctl->Play(playlist);
+
+    syncer.WaitForStep(2);
+    player_ctl->Exit();
+    syncer.NotifyStep(3);
+  };
+
+  testing::RunAsyncTest({player, client});
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(PlayerTest, SkipSongWhenThereIsNoOtherVideoForIt) {
+  model::Playlist playlist = model::Playlist{
+      .index = 0,
+      .name = "Outsider house",
+      .songs = {model::Song{.artist = "wiv",
+                            .title = "fly...",
+                            .stream_info = model::StreamInfo{.base_url = "https://site/gone"}}},
+  };
+
+  auto player = [&](TestSyncer& syncer) {
+    auto decoder = GetDecoder();
+    auto fetcher = GetStreamFetcher();
+
+    EXPECT_CALL(*decoder, ClearCache()).Times(AnyNumber());
+
+    InSequence seq;
+
+    // Nothing else is found, so song is not available (as it was before searching)
+    EXPECT_CALL(*fetcher, ExtractInfo(_)).WillOnce(Return(error::kStreamUnavailable));
+    EXPECT_CALL(*fetcher, Forget(_)).WillOnce(Return(false));
+    EXPECT_CALL(*fetcher, FindAlternatives(_, _)).WillOnce(Return(error::kSuccess));
+
+    EXPECT_CALL(*notifier, NotifySongReplaced(_)).Times(0);
+    EXPECT_CALL(*decoder, Open(_)).Times(0);
+    EXPECT_CALL(*notifier, NotifyError(Eq(error::kStreamUnavailable), _)).WillOnce(Invoke([&] {
+      syncer.NotifyStep(2);
+    }));
+
+    // Notify that expectations are set, and run audio loop
+    syncer.NotifyStep(1);
+    RunAudioLoop();
+  };
+
+  auto client = [&](TestSyncer& syncer) {
+    auto player_ctl = GetAudioControl();
+    syncer.WaitForStep(1);
+    player_ctl->Play(playlist);
+
+    syncer.WaitForStep(2);
     player_ctl->Exit();
   };
 
