@@ -91,10 +91,12 @@ bool Sidebar::OnEvent(ftxui::Event event) {
 
 bool Sidebar::OnCustomEvent(const CustomEvent& event) {
   // Process these events for all tab items, so the one not active also highlights the song playing
-  // (or stops highlighting it), and files tab can play next file even when it is not active
+  // (or stops highlighting it), files tab can play next file even when it is not active, and
+  // playlists tab saves URL replaced for a song
   if (event == CustomEvent::Identifier::UpdateSongInfo ||
       event == CustomEvent::Identifier::ClearSongInfo ||
-      event == CustomEvent::Identifier::UpdateSongState) {
+      event == CustomEvent::Identifier::UpdateSongState ||
+      event == CustomEvent::Identifier::ReplaceSongUrl) {
     for (const auto& [id, item] : tab_elem_.items()) item->OnCustomEvent(event);
     return false;
   }

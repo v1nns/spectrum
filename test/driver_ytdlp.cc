@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -76,14 +77,17 @@ class YtDlpWrapperTest : public ::testing::Test {
 
   //! Pick result from song search with the same title
   static std::optional<std::string> PickByTitle(const std::string& entries,
-                                                const std::string& title) {
-    return driver::YtDlpWrapper::PickByTitle(nlohmann::json::parse(entries), title);
+                                                const std::string& title,
+                                                const std::set<std::string>& skipped = {}) {
+    return driver::YtDlpWrapper::PickByTitle(nlohmann::json::parse(entries), title, skipped);
   }
 
   //! Pick result from song search with the closest duration
   static std::optional<std::string> PickByDuration(const std::string& entries,
-                                                   const std::string& title, uint32_t duration) {
-    return driver::YtDlpWrapper::PickByDuration(nlohmann::json::parse(entries), title, duration);
+                                                   const std::string& title, uint32_t duration,
+                                                   const std::set<std::string>& skipped = {}) {
+    return driver::YtDlpWrapper::PickByDuration(nlohmann::json::parse(entries), title, duration,
+                                                skipped);
   }
 
   //! Fill song with streaming information from the given entry
@@ -635,6 +639,11 @@ TEST_F(YtDlpWrapperTest, PickSongByTitle) {
   // Song search always lists something, even when it is not the song searched
   EXPECT_THAT(PickByTitle(entries, "Sæglópur"), Eq(std::nullopt));
   EXPECT_THAT(PickByTitle(entries, "Glósóli"), Eq(std::nullopt));
+
+  // Videos skipped are never picked (e.g. not available anymore), so another version may be
+  EXPECT_THAT(PickByTitle(entries, "Hoppípolla", {"L2eURgrgtiY"}), Eq("KuZtccJTNlM"));
+  EXPECT_THAT(PickByTitle(entries, "Hoppípolla", {"L2eURgrgtiY", "KuZtccJTNlM"}),
+              Eq(std::nullopt));
 }
 
 /* ********************************************************************************************** */
@@ -658,6 +667,10 @@ TEST_F(YtDlpWrapperTest, PickSongByDuration) {
   // Too far from expected duration (or duration is unknown)
   EXPECT_THAT(PickByDuration(entries, "Glósóli", 300), Eq(std::nullopt));
   EXPECT_THAT(PickByDuration(entries, "Glósóli", 0), Eq(std::nullopt));
+
+  // Videos skipped are never picked
+  EXPECT_THAT(PickByDuration(entries, "Glósóli", 370, {"video"}), Eq("fan"));
+  EXPECT_THAT(PickByDuration(entries, "Glósóli", 370, {"video", "fan"}), Eq(std::nullopt));
 }
 
 /* ********************************************************************************************** */
@@ -1221,6 +1234,130 @@ echo "ERROR: [youtube] Sign in to confirm you’re not a bot. Use" >&2; exit 1)s
   EXPECT_FALSE(songs[1].stream_info.has_value());
 
   for (const auto& call : GetCalls()) EXPECT_THAT(call, Not(HasSubstr("ytsearch3:")));
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(YtDlpProgramTest, FindAlternatives) {
+  // Script prints one line for each search, telling what was searched
+  InstallProgram("echo \"$*\" >> " + (dir / "calls").string() + R"sh(
+found=0
+for arg in "$@"; do
+  if [ "$found" = 1 ]; then
+    case "$arg" in
+      *music.youtube.com*)
+        entries='{"id": "unavailable", "title": "i love u."}'
+        entries="$entries"', {"id": "slowed", "title": "i love u. - slowed + reverb"}'
+        entries="$entries"', {"id": "topic", "title": "I Love U."}'
+        entries="$entries"', {"id": "remaster", "title": "i love u. (2024 remaster)"}'
+        entries="$entries"', {"id": "other", "title": "i love u. (live)"}' ;;
+      ytsearch3:*)
+        entries='{"id": "video", "title": "wiv - i love u.", "duration": 150}'
+        entries="$entries"', {"id": "topic", "title": "I Love U.", "duration": 150}' ;;
+    esac
+    printf '{"original_url": "%s", "entries": [%s]}
+' "$arg" "$entries"
+  fi
+  [ "$arg" = "--" ] && found=1
+done
+exit 0)sh");
+
+  model::Song song{.artist = "wiv",
+                   .title = "i love u.",
+                   .stream_info = model::StreamInfo{.base_url = "https://youtu.be/unavailable"}};
+
+  // Duration is not known (e.g. song from saved playlist), so only YouTube Music is searched, and
+  // only videos with the same title are found (except the one from song, written in another way)
+  std::vector<std::string> urls;
+  ASSERT_EQ(wrapper.FindAlternatives(song, urls), error::kSuccess);
+
+  EXPECT_THAT(urls, ElementsAre("https://www.youtube.com/watch?v=topic",
+                                "https://www.youtube.com/watch?v=remaster",
+                                "https://www.youtube.com/watch?v=other"));
+
+  // A single program searches it
+  auto calls = GetCalls();
+  ASSERT_EQ(calls.size(), 1);
+  EXPECT_THAT(calls[0], HasSubstr("-- https://music.youtube.com/search?q=wiv%20i%20love%20u.#songs"));
+  EXPECT_THAT(calls[0], Not(HasSubstr("ytsearch3:")));
+
+  // With a known duration, YouTube is searched as well (in the same program), but its videos only
+  // come after the ones from YouTube Music
+  std::filesystem::remove(dir / "calls");
+  song.duration = 150;
+  song.stream_info->base_url = "https://www.youtube.com/watch?v=topic";
+
+  ASSERT_EQ(wrapper.FindAlternatives(song, urls), error::kSuccess);
+  EXPECT_THAT(urls, ElementsAre("https://www.youtube.com/watch?v=unavailable",
+                                "https://www.youtube.com/watch?v=remaster",
+                                "https://www.youtube.com/watch?v=other"));
+
+  calls = GetCalls();
+  ASSERT_EQ(calls.size(), 1);
+  EXPECT_THAT(calls[0], HasSubstr("ytsearch3:wiv i love u."));
+
+  // Without artist or title, there is nothing to search for
+  std::filesystem::remove(dir / "calls");
+
+  for (auto other : {model::Song{.title = "i love u.", .stream_info = song.stream_info},
+                     model::Song{.artist = "wiv", .stream_info = song.stream_info}}) {
+    ASSERT_EQ(wrapper.FindAlternatives(other, urls), error::kSuccess);
+    EXPECT_THAT(urls, IsEmpty());
+  }
+
+  EXPECT_THAT(GetCalls(), IsEmpty());
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(YtDlpProgramTest, FindAlternativesFromVideoSearch) {
+  InstallProgram(R"sh(
+found=0
+for arg in "$@"; do
+  if [ "$found" = 1 ]; then
+    case "$arg" in
+      *music.youtube.com*) entries='{"id": "unavailable", "title": "Mind Control"}' ;;
+      ytsearch3:*)
+        entries='{"id": "unavailable", "title": "Mind Control", "duration": 201}'
+        entries="$entries"', {"id": "video", "title": "Berserk - Mind Control", "duration": 205}' ;;
+    esac
+    printf '{"original_url": "%s", "entries": [%s]}
+' "$arg" "$entries"
+  fi
+  [ "$arg" = "--" ] && found=1
+done
+exit 0)sh");
+
+  model::Song song{
+      .artist = "Berserk",
+      .title = "Mind Control",
+      .duration = 200,
+      .stream_info = model::StreamInfo{.base_url = "https://www.youtube.com/watch?v=unavailable"}};
+
+  // Only another video is found
+  std::vector<std::string> urls;
+  ASSERT_EQ(wrapper.FindAlternatives(song, urls), error::kSuccess);
+  EXPECT_THAT(urls, ElementsAre("https://www.youtube.com/watch?v=video"));
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(YtDlpProgramTest, FindAlternativesFails) {
+  model::Song song{.artist = "wiv",
+                   .title = "fly...",
+                   .stream_info = model::StreamInfo{.base_url = "https://youtu.be/unavailable"}};
+
+  std::vector<std::string> urls{"https://leftover"};
+
+  // Program is not found
+  EXPECT_EQ(wrapper.FindAlternatives(song, urls), error::kStreamFetcherNotFound);
+  EXPECT_THAT(urls, IsEmpty());
+
+  // Site is refusing requests
+  InstallProgram(
+      R"sh(echo "ERROR: [youtube] Sign in to confirm you’re not a bot. Use" >&2; exit 1)sh");
+  EXPECT_EQ(wrapper.FindAlternatives(song, urls), error::kStreamBlocked);
+  EXPECT_THAT(urls, IsEmpty());
 }
 
 /* ********************************************************************************************** */

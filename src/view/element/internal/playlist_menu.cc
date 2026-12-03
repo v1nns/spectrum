@@ -38,14 +38,36 @@ PlaylistMenu::PlaylistMenu(const std::shared_ptr<EventDispatcher>& dispatcher,
 /* ********************************************************************************************** */
 
 model::Playlists PlaylistMenu::GetEntries() const {
-  // Get list of entries without internal state
-  auto dummy = IsSearchEnabled() ? *filtered_entries_ : entries_;
-
+  // Get list of entries without internal state (always all of them, as search only filters what is
+  // shown, while entries are saved to file)
   model::Playlists playlists;
-  playlists.reserve(dummy.size());
+  playlists.reserve(entries_.size());
 
-  for (const auto& entry : dummy) playlists.emplace_back(entry.playlist);
+  for (const auto& entry : entries_) playlists.emplace_back(entry.playlist);
   return playlists;
+}
+
+/* ********************************************************************************************** */
+
+bool PlaylistMenu::ReplaceSongUrl(const model::UrlReplacement& replacement) {
+  bool replaced = false;
+
+  auto replace = [&replacement, &replaced](InternalPlaylists& entries) {
+    for (auto& entry : entries) {
+      for (auto& song : entry.playlist.songs) {
+        if (song.stream_info.has_value() && song.stream_info->base_url == replacement.previous) {
+          song.stream_info->base_url = replacement.current;
+          replaced = true;
+        }
+      }
+    }
+  };
+
+  // Entries filtered by search are copies, so they must be changed as well
+  replace(entries_);
+  if (filtered_entries_.has_value()) replace(*filtered_entries_);
+
+  return replaced;
 }
 
 /* ********************************************************************************************** */

@@ -161,6 +161,16 @@ bool PlaylistViewer::OnCustomEvent(const CustomEvent& event) {
     menu_->ResetHighlight();
   }
 
+  // Song is played from another URL, as its video is not available anymore
+  if (event == CustomEvent::Identifier::ReplaceSongUrl) {
+    auto replacement = event.GetContent<model::UrlReplacement>();
+
+    if (menu_->actual().ReplaceSongUrl(replacement)) {
+      bool result = file_handler_->SavePlaylists(menu_->actual().GetEntries());
+      LOG("Replaced song URL=", replacement, " in playlists, saved=", result);
+    }
+  }
+
   // Receive modified playlist from dialog
   if (event == CustomEvent::Identifier::SavePlaylistsToFile) {
     LOG("Save playlists to JSON");

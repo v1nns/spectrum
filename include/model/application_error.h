@@ -17,51 +17,63 @@ namespace error {
 //! To make life easier in the first versions, error is simple an int
 using Code = int;
 
+//! Base value for each group of errors (codes from a group are offsets added to it)
+static constexpr Code kGeneralErrors = 0;
+static constexpr Code kTerminalErrors = 100;
+static constexpr Code kDirectoryErrors = 200;
+static constexpr Code kSongErrors = 300;
+static constexpr Code kAlsaErrors = 400;
+static constexpr Code kFfmpegErrors = 500;
+static constexpr Code kPlaylistErrors = 600;
+static constexpr Code kStreamErrors = 700;
+static constexpr Code kWebErrors = 800;
+
 //! Everything fine!
-static constexpr Code kSuccess = 0;
-static constexpr Code kUnknownError = 99;
+static constexpr Code kSuccess = kGeneralErrors;
+static constexpr Code kUnknownError = kGeneralErrors + 1;
 
 //! Terminal errors
-static constexpr Code kTerminalInitialization = 1;
-static constexpr Code kTerminalColorsUnavailable = 2;
+static constexpr Code kTerminalInitialization = kTerminalErrors + 1;
+static constexpr Code kTerminalColorsUnavailable = kTerminalErrors + 2;
 
 //! File and directory navigation
-static constexpr Code kAccessDirFailed = 20;
+static constexpr Code kAccessDirFailed = kDirectoryErrors + 1;
 
 //! Song errors
-static constexpr Code kInvalidFile = 30;
-static constexpr Code kFileNotSupported = 31;
-static constexpr Code kFileCompressionNotSupported = 32;
-static constexpr Code kUnknownNumOfChannels = 33;
-static constexpr Code kInconsistentHeaderInfo = 34;
-static constexpr Code kCorruptedData = 35;
+static constexpr Code kInvalidFile = kSongErrors + 1;
+static constexpr Code kFileNotSupported = kSongErrors + 2;
+static constexpr Code kFileCompressionNotSupported = kSongErrors + 3;
+static constexpr Code kUnknownNumOfChannels = kSongErrors + 4;
+static constexpr Code kInconsistentHeaderInfo = kSongErrors + 5;
+static constexpr Code kCorruptedData = kSongErrors + 6;
 
 //! ALSA driver errors
-static constexpr Code kSetupAudioParamsFailed = 50;
-static constexpr Code kPlaybackFailed = 51;
-static constexpr Code kOpenDeviceFailed = 52;
+static constexpr Code kSetupAudioParamsFailed = kAlsaErrors + 1;
+static constexpr Code kPlaybackFailed = kAlsaErrors + 2;
+static constexpr Code kOpenDeviceFailed = kAlsaErrors + 3;
 
 //! FFMPEG driver errors
-static constexpr Code kDecodeFileFailed = 70;
-static constexpr Code kSeekFrameFailed = 71;
-static constexpr Code kEqualizerFailed = 72;
+static constexpr Code kDecodeFileFailed = kFfmpegErrors + 1;
+static constexpr Code kSeekFrameFailed = kFfmpegErrors + 2;
+static constexpr Code kEqualizerFailed = kFfmpegErrors + 3;
 
 //! Playlist errors
-static constexpr Code kTooManyFailedSongs = 80;
+static constexpr Code kTooManyFailedSongs = kPlaylistErrors + 1;
 
 //! Streaming errors
-static constexpr Code kStreamFetchFailed = 90;
-static constexpr Code kStreamFetcherNotFound = 91;
-static constexpr Code kStreamBlocked = 92;
-static constexpr Code kStreamUnavailable = 93;
-static constexpr Code kStreamTimedOut = 94;
-static constexpr Code kStreamBlockedWithCookies = 96;
-static constexpr Code kStreamCookiesFailed = 97;
-static constexpr Code kStreamInterrupted = 89;
+static constexpr Code kStreamFetchFailed = kStreamErrors + 1;
+static constexpr Code kStreamFetcherNotFound = kStreamErrors + 2;
+static constexpr Code kStreamBlocked = kStreamErrors + 3;
+static constexpr Code kStreamUnavailable = kStreamErrors + 4;
+static constexpr Code kStreamTimedOut = kStreamErrors + 5;
+static constexpr Code kStreamBlockedWithCookies = kStreamErrors + 6;
+static constexpr Code kStreamCookiesFailed = kStreamErrors + 7;
+static constexpr Code kStreamInterrupted = kStreamErrors + 8;
+static constexpr Code kStreamReplaced = kStreamErrors + 9;
 
 //! Web errors
-static constexpr Code kUrlNotFound = 95;
-static constexpr Code kUrlUnavailable = 98;
+static constexpr Code kUrlNotFound = kWebErrors + 1;
+static constexpr Code kUrlUnavailable = kWebErrors + 2;
 
 //! How error is presented to user
 enum class Level : std::uint8_t {
@@ -84,7 +96,7 @@ class ApplicationError {
   };
 
   //! Array similar to a map and contains all "mapped" errors (pun intended)
-  static constexpr std::array<Message, 27> kErrorMap{{
+  static constexpr std::array<Message, 28> kErrorMap{{
       {kTerminalInitialization, Level::Critical, "Cannot initialize screen"},
       {kTerminalColorsUnavailable, Level::Critical, "No support to change colors"},
       {kAccessDirFailed, Level::Warning, "Cannot access directory"},
@@ -115,6 +127,7 @@ class ApplicationError {
       {kStreamUnavailable, Level::Warning, "Song from URL is not available anymore"},
       {kStreamTimedOut, Level::Warning, "Took too long to fetch song from URL"},
       {kStreamInterrupted, Level::Warning, "Stream from URL ended before song did"},
+      {kStreamReplaced, Level::Warning, "Song unavailable, playing another upload"},
       {kUrlNotFound, Level::Warning, "Content not found in URL"},
       {kUrlUnavailable, Level::Warning, "Server is busy or temporarily unavailable"},
       {kUnknownError, Level::Critical,
