@@ -147,7 +147,13 @@ PlaylistDialog::PlaylistDialog(const std::shared_ptr<EventDispatcher>& dispatche
                                  [this](const std::string& url) { return SubmitUrl(url); });
 
   // Songs from releases are listed just like those from any other playlist
-  if (!search_cbs_.fetch_playlist) search_cbs_.fetch_playlist = fetch_playlist_cb_;
+  if (!search_cbs_.fetch_playlist && fetch_playlist_cb_) {
+    search_cbs_.fetch_playlist = [fetch = fetch_playlist_cb_](const std::string& url,
+                                                              std::vector<model::Song>& songs,
+                                                              const std::atomic<bool>* cancel) {
+      return fetch(url, songs, cancel, 0);
+    };
+  }
 
   browser_ = std::make_unique<ArtistBrowser>(
       dispatcher, search_cbs_,
@@ -488,6 +494,7 @@ void PlaylistDialog::OnOpen() {
 
 void PlaylistDialog::OnClose() {
   import_.Stop();
+  mix_.reset();
   browser_->Reset();
   ShowBrowser(false);
   modified_playlist_.reset();
@@ -839,27 +846,33 @@ UrlInput::Result PlaylistDialog::SubmitUrl(const std::string& text) {
 
   if (import_.IsRunning()) return {Status::Rejected, "Already importing"};
 
-  StartImport(url);
-  return {Status::Pending, "Importing playlist"};
+  // Same mix submitted again continues from songs already listed
+  const int skip = mix_.has_value() && mix_->url == url ? mix_->listed : 0;
+
+  StartImport(url, skip);
+  return {Status::Pending, skip > 0 ? "Importing more songs" : "Importing playlist"};
 }
 
 /* ********************************************************************************************** */
 
-void PlaylistDialog::StartImport(const std::string& url) {
-  LOG("Start importing songs from playlist URL=", std::quoted(url));
+void PlaylistDialog::StartImport(const std::string& url, int skip) {
+  LOG("Start importing songs from playlist URL=", std::quoted(url), " skip=", skip);
 
-  import_.Start([this, fetch = fetch_playlist_cb_,
-                 url](const std::atomic<bool>* cancel) -> BackgroundJob::Result {
+  import_.Start([this, fetch = fetch_playlist_cb_, url,
+                 skip](const std::atomic<bool>* cancel) -> BackgroundJob::Result {
     std::vector<model::Song> songs;
-    error::Code code = fetch(url, songs, cancel);
+    error::Code code = fetch(url, songs, cancel, skip);
 
-    return [this, code, songs = std::move(songs)] { FinishImport(code, songs); };
+    return [this, code, songs = std::move(songs), url, skip] {
+      FinishImport(code, songs, url, skip);
+    };
   });
 }
 
 /* ********************************************************************************************** */
 
-void PlaylistDialog::FinishImport(error::Code code, std::vector<model::Song> songs) {
+void PlaylistDialog::FinishImport(error::Code code, std::vector<model::Song> songs,
+                                  const std::string& url, int skip) {
   using Status = UrlInput::Result::Status;
 
   if (code != error::kSuccess || !modified_playlist_.has_value()) {
@@ -895,8 +908,17 @@ void PlaylistDialog::FinishImport(error::Code code, std::vector<model::Song> son
   std::string message = "Added " + std::to_string(added) + (added == 1 ? " song" : " songs");
   if (skipped > 0) message += ", " + std::to_string(skipped) + " skipped";
 
-  url_input_->SetResult({added > 0 ? Status::Accepted : Status::Rejected,
-                         added > 0 ? message : "No new songs to add"});
+  // Mix never ends, so its next songs may be imported by submitting it again (until none is left)
+  std::string again;
+
+  if (util::IsYoutubeMixUrl(url) && total > 0) {
+    mix_ = Mix{.url = url, .listed = skip + total};
+    again = "load more";
+  }
+
+  url_input_->SetResult({.status = added > 0 ? Status::Accepted : Status::Rejected,
+                         .message = added > 0 ? message : "No new songs to add",
+                         .again = again});
 }
 
 /* ********************************************************************************************** */

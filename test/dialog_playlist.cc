@@ -1132,7 +1132,7 @@ TEST_F(PlaylistDialogTest, ImportSongsFromYoutubePlaylist) {
   std::shared_future<void> released = release.get_future().share();
 
   auto fetch = [&](const std::string& url, std::vector<model::Song>& songs,
-                   const std::atomic<bool>*) {
+                   const std::atomic<bool>*, int) {
     EXPECT_THAT(url, StrEq(playlist_url));
     released.wait();
 
@@ -1238,12 +1238,66 @@ TEST_F(PlaylistDialogTest, ImportSongsFromYoutubePlaylist) {
 
 /* ********************************************************************************************** */
 
+TEST_F(PlaylistDialogTest, ImportMoreSongsFromYoutubeMix) {
+  const std::string mix_url{"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ"};
+
+  // Mix lists a few songs at a time (repeating some of them), until there is none left
+  std::vector<int> skips;
+
+  auto fetch = [&](const std::string& url, std::vector<model::Song>& songs,
+                   const std::atomic<bool>*, int skip) {
+    EXPECT_THAT(url, StrEq(mix_url));
+    skips.push_back(skip);
+
+    if (skip == 0) songs = {StreamSong("First", "aaaaaaaaaaa"), StreamSong("Second", "bbbbbbbbbbb")};
+    if (skip == 2) songs = {StreamSong("Second", "bbbbbbbbbbb"), StreamSong("Third", "ccccccccccc")};
+    return error::kSuccess;
+  };
+
+  dialog = std::make_unique<interface::PlaylistDialog>(
+      dispatcher, contains_audio_cb.AsStdFunction(), LISTDIR_PATH, nullptr, fetch);
+
+  EXPECT_CALL(*dispatcher, SendEvent(_)).Times(::testing::AnyNumber());
+
+  model::PlaylistOperation operation{.action = model::PlaylistOperation::Operation::Create};
+  GetPlaylistDialog()->Open(operation);
+
+  dialog->OnEvent(ftxui::Event::F2);
+  utils::QueueCharacterEvents(*dialog, mix_url);
+  dialog->OnEvent(ftxui::Event::Return);
+
+  // URL is kept, so it can be submitted again to import more songs
+  std::string rendered = RenderUntil("✓ Added 2 songs");
+  EXPECT_THAT(rendered, HasSubstr("Return: load more"));
+  EXPECT_THAT(rendered, HasSubstr("list=RDdQw4w9WgXcQ"));
+
+  dialog->OnEvent(ftxui::Event::Return);
+  rendered = RenderUntil("✓ Added 1 song, 1 skipped");
+  EXPECT_THAT(rendered, HasSubstr("Third"));
+  EXPECT_THAT(rendered, HasSubstr("Return: load more"));
+
+  // Hint is gone once URL is changed, but the same mix typed again still continues from there
+  dialog->OnEvent(ftxui::Event::Backspace);
+  EXPECT_THAT(Render(), Not(HasSubstr("load more")));
+
+  utils::QueueCharacterEvents(*dialog, "Q");
+  dialog->OnEvent(ftxui::Event::Return);
+
+  // Mix has no songs left
+  rendered = RenderUntil("✗ No new songs to add");
+  EXPECT_THAT(rendered, Not(HasSubstr("load more")));
+  EXPECT_THAT(skips, ElementsAre(0, 2, 4));
+}
+
+/* ********************************************************************************************** */
+
 TEST_F(PlaylistDialogTest, CancelPlaylistImportWhenClosingDialog) {
   std::promise<void> started;
   std::atomic<bool> canceled = false;
 
   // Extraction runs until it gets canceled
-  auto fetch = [&](const std::string&, std::vector<model::Song>&, const std::atomic<bool>* cancel) {
+  auto fetch = [&](const std::string&, std::vector<model::Song>&, const std::atomic<bool>* cancel,
+                   int) {
     started.set_value();
     while (!*cancel) std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
@@ -1285,7 +1339,7 @@ TEST_F(PlaylistDialogTest, ShowReasonWhenPlaylistCannotBeImported) {
 
   for (const auto& [code, message] : reasons) {
     auto fetch = [code = code](const std::string&, std::vector<model::Song>&,
-                               const std::atomic<bool>*) { return code; };
+                               const std::atomic<bool>*, int) { return code; };
 
     dialog = std::make_unique<interface::PlaylistDialog>(
         dispatcher, contains_audio_cb.AsStdFunction(), LISTDIR_PATH, nullptr, fetch);
@@ -1325,7 +1379,8 @@ TEST_F(PlaylistDialogTest, ShowReasonWhenPlaylistCannotBeImported) {
 /* ********************************************************************************************** */
 
 TEST_F(PlaylistDialogTest, CannotImportPlaylistWithoutYtDlp) {
-  MockFunction<error::Code(const std::string&, std::vector<model::Song>&, const std::atomic<bool>*)>
+  MockFunction<error::Code(const std::string&, std::vector<model::Song>&, const std::atomic<bool>*,
+                           int)>
       fetch;
   EXPECT_CALL(fetch, Call).Times(0);
 
@@ -1436,7 +1491,7 @@ TEST_F(PlaylistDialogTest, SearchArtistAndAddReleasesOrTracks) {
 
   // Whole release from official channel of artist
   auto fetch_playlist = [&playlists](const std::string& url, std::vector<model::Song>& songs,
-                                     const std::atomic<bool>*) {
+                                     const std::atomic<bool>*, int) {
     playlists.push_back(url);
     songs = {StreamSong("Sigur Rós - Svefn-g-englar", "aaaaaaaaaaa", 605),
              StreamSong("Sigur Rós - Starálfur", "bbbbbbbbbbb", 407)};
@@ -1842,7 +1897,7 @@ TEST_F(PlaylistDialogTest, SearchYoutubeWhenArtistIsNotFound) {
 
   // Playlist created by anyone has songs from different artists
   auto fetch_playlist = [](const std::string&, std::vector<model::Song>& songs,
-                           const std::atomic<bool>*) {
+                           const std::atomic<bool>*, int) {
     auto song = StreamSong("O Mundo É Um Moinho", "eeeeeeeeeee", 245);
     song.artist = "Cartola";
     songs = {song};

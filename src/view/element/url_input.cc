@@ -29,7 +29,8 @@ ftxui::Element UrlInput::Render() {
 
   // Hints are split in multiple lines to fit even on smaller terminals
   auto hint = ftxui::vbox({
-                  ftxui::text(util::EventToString(Keybind::Return) + ": " + action_),
+                  ftxui::text(util::EventToString(Keybind::Return) + ": " +
+                              (action_again_.empty() ? action_ : action_again_)),
                   ftxui::text(util::EventToString(Keybind::Escape) + ": clear"),
               }) |
               ftxui::color(GetTheme().dialog.hint) | ftxui::dim;
@@ -89,8 +90,13 @@ bool UrlInput::OnEvent(const ftxui::Event& event) {
   }
 
   // Every character belongs to the URL (none of them should trigger any other keybinding)
+  const std::string previous = input_.GetText();
+
   if (input_.OnEvent(event)) {
     if (event.is_character()) feedback_.reset();
+
+    // Another URL is not the one submitted before
+    if (input_.GetText() != previous) action_again_.clear();
     return true;
   }
 
@@ -102,6 +108,7 @@ bool UrlInput::OnEvent(const ftxui::Event& event) {
 void UrlInput::Clear() {
   input_.Clear();
   feedback_.reset();
+  action_again_.clear();
 }
 
 /* ********************************************************************************************** */
@@ -130,12 +137,16 @@ void UrlInput::SetResult(const Result& result) {
 
   if (result.status == Result::Status::Pending) {
     pending_since_ = std::chrono::steady_clock::now();
+    return;
   }
 
-  // Rejected or pending URL keeps text (so user can fix it, or see what is being handled)
+  action_again_ = result.again;
+
+  // Rejected URL keeps text (so user can fix it), and so does pending one (so user can see what is
+  // being handled) or one that can be submitted again
   if (result.status != Result::Status::Accepted) return;
 
-  input_.Clear();
+  if (action_again_.empty()) input_.Clear();
   if (feedback_->message.empty()) feedback_->message = success_;
 }
 

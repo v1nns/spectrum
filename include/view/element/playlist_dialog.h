@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -66,9 +67,11 @@ class PlaylistDialog : public Dialog {
   };
 
  public:
-  //! Callback to extract list of songs from a playlist URL (cancel flag is set to stop extraction)
-  using PlaylistFetchCallback = std::function<error::Code(
-      const std::string& url, std::vector<model::Song>& songs, const std::atomic<bool>* cancel)>;
+  //! Callback to extract list of songs from a playlist URL (cancel flag is set to stop extraction),
+  //! skipping the given number of songs from its start (used only for a mix, to list more songs)
+  using PlaylistFetchCallback =
+      std::function<error::Code(const std::string& url, std::vector<model::Song>& songs,
+                                const std::atomic<bool>* cancel, int skip)>;
 
   /**
    * @brief Construct a new PlaylistDialog object
@@ -205,15 +208,19 @@ class PlaylistDialog : public Dialog {
   /**
    * @brief Start importing songs from playlist URL in another thread (as it may take a while)
    * @param url YouTube playlist URL
+   * @param skip Number of songs skipped from the start (only for a mix, to import more songs)
    */
-  void StartImport(const std::string& url);
+  void StartImport(const std::string& url, int skip);
 
   /**
    * @brief Add songs imported from playlist to modified playlist (called once import finishes)
    * @param code Error code from import
    * @param songs Songs imported
+   * @param url YouTube playlist URL
+   * @param skip Number of songs skipped from the start
    */
-  void FinishImport(error::Code code, std::vector<model::Song> songs);
+  void FinishImport(error::Code code, std::vector<model::Song> songs, const std::string& url,
+                    int skip);
 
   /**
    * @brief Add songs to modified playlist (skipping those already in it)
@@ -251,6 +258,14 @@ class PlaylistDialog : public Dialog {
   ArtistBrowser::FetchCallbacks search_cbs_;   //!< Search artist and list its releases
 
   BackgroundJob import_;  //!< Import songs from playlist URL (running in another thread)
+
+  //! YouTube mix imported last (it never ends, so its songs are imported a few at a time)
+  struct Mix {
+    std::string url;  //!< Mix URL
+    int listed = 0;   //!< Number of songs listed from it so far
+  };
+
+  std::optional<Mix> mix_;  //!< Mix imported last, to import more songs from it
 
   //!< Operation to execute + playlist to be modified
   model::PlaylistOperation curr_operation_ =

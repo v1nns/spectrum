@@ -48,5 +48,18 @@ struct StreamInfo {
  */
 std::string to_string(const StreamInfo& arg);
 
+/**
+ * @brief URL from a song replaced by another one, which plays the same song (e.g. when its video
+ * is not available anymore)
+ */
+struct UrlReplacement {
+  std::string previous;  //!< URL that cannot be played anymore
+  std::string current;   //!< URL played instead
+
+  //! Overloaded operators
+  friend std::ostream& operator<<(std::ostream& out, const UrlReplacement& r);
+  friend bool operator==(const UrlReplacement& lhs, const UrlReplacement& rhs);
+};
+
 }  // namespace model
 #endif  // INCLUDE_MODEL_STREAM_INFO_H_

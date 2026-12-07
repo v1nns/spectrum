@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #ifndef SPECTRUM_DEBUG
 #include "audio/driver/alsa.h"
@@ -601,6 +602,12 @@ void Player::AudioHandler() {
       result = OpenSong(interrupted);
     }
 
+    // Video may not be available anymore (e.g. removed, or blocked where user is), so play another
+    // video with the same song instead
+    if (result == error::kStreamUnavailable && curr_song_->stream_info.has_value()) {
+      result = OpenAlternative(interrupted);
+    }
+
     // Song was stopped (or replaced) before it could be opened
     if (interrupted) {
       ResetMediaControl(error::kSuccess, /* error_parsing= */ true);
@@ -908,12 +915,70 @@ error::Code Player::OpenSong(bool& interrupted) {
   // Get streaming information if song contains a valid URL
   if (curr_song_->stream_info.has_value()) result = fetcher_->ExtractInfo(*curr_song_);
 
+  return result == error::kSuccess ? OpenDecoder(interrupted) : result;
+}
+
+/* ********************************************************************************************** */
+
+error::Code Player::OpenDecoder(bool& interrupted) {
   // Stream may not be accepted yet, and user may ask for something else in the meantime
-  interrupted = result == error::kSuccess && !WaitStreamAvailable();
+  interrupted = !WaitStreamAvailable();
 
-  if (result == error::kSuccess && !interrupted) result = decoder_->Open(*curr_song_);
+  return interrupted ? error::kSuccess : decoder_->Open(*curr_song_);
+}
 
-  return result;
+/* ********************************************************************************************** */
+
+error::Code Player::OpenAlternative(bool& interrupted) {
+  std::vector<std::string> urls;
+
+  if (error::Code result = fetcher_->FindAlternatives(*curr_song_, urls);
+      result != error::kSuccess) {
+    ERROR("Cannot search for another video with the same song, error=", result);
+    return result;
+  }
+
+  const model::Song original = *curr_song_;
+  error::Code result = error::kStreamUnavailable;
+
+  for (const auto& url : urls) {
+    LOG("Song is not available, attempt to play it from url=", url);
+
+    *curr_song_ = original;
+    curr_song_->stream_info = model::StreamInfo{.base_url = url};
+
+    // Only another unavailable video is worth trying the next one (e.g. requests are refused)
+    result = fetcher_->ExtractInfo(*curr_song_);
+    if (result != error::kStreamUnavailable) break;
+  }
+
+  if (result != error::kSuccess) {
+    *curr_song_ = original;
+    return result;
+  }
+
+  const model::UrlReplacement replacement{
+      .previous = original.stream_info->base_url,
+      .current = curr_song_->stream_info->base_url,
+  };
+
+  INFO("Replace song URL=", replacement);
+
+  // Next time that this song is played from current playlist, it uses the new URL right away
+  if (curr_playlist_) {
+    for (auto& song : curr_playlist_->songs) {
+      if (song.stream_info.has_value() && song.stream_info->base_url == replacement.previous) {
+        song.stream_info->base_url = replacement.current;
+      }
+    }
+  }
+
+  if (auto media_notifier = notifier_.lock(); media_notifier) {
+    media_notifier->NotifySongReplaced(replacement);
+    media_notifier->NotifyError(error::kStreamReplaced, "");
+  }
+
+  return OpenDecoder(interrupted);
 }
 
 /* ********************************************************************************************** */

@@ -21,6 +21,7 @@
 #include "model/remote_command.h"
 #include "model/repeat_mode.h"
 #include "model/song.h"
+#include "model/stream_info.h"
 #include "model/volume.h"
 
 namespace interface {
@@ -47,6 +48,7 @@ struct CustomEvent {
     UpdateAudioOutput = 50005,
     UpdateStreamWait = 50006,
     UpdateStreamUsage = 50007,
+    ReplaceSongUrl = 50008,
 
     // Events from interface to audio thread
     NotifyFileSelection = 60000,
@@ -104,6 +106,7 @@ struct CustomEvent {
   static CustomEvent UpdateAudioOutput(const model::AudioOutput& output);
   static CustomEvent UpdateStreamWait(bool waiting);
   static CustomEvent UpdateStreamUsage(uint64_t bytes);
+  static CustomEvent ReplaceSongUrl(const model::UrlReplacement& replacement);
 
   //! Possible events (from interface to audio thread)
   static CustomEvent NotifyFileSelection(const std::filesystem::path& file_path);
@@ -150,7 +153,8 @@ struct CustomEvent {
                    std::filesystem::path, std::vector<double>, int, model::EqualizerPreset,
                    model::BarAnimation, model::BlockIdentifier, model::Playlist,
                    model::PlaylistOperation, model::QuestionData, bool, std::string,
-                   model::RepeatMode, model::RemoteRequest, model::AudioOutput, uint64_t>;
+                   model::RepeatMode, model::RemoteRequest, model::AudioOutput, uint64_t,
+                   model::UrlReplacement>;
 
   //! Getter for event identifier
   Identifier GetId() const { return id; }

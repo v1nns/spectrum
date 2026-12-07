@@ -9,6 +9,7 @@
 #include <iterator>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -127,13 +128,14 @@ bool YtDlpWrapper::IsAvailable() { return util::FindExecutable(std::string{kProg
 /* ********************************************************************************************** */
 
 error::Code YtDlpWrapper::ExtractPlaylist(const std::string& url, std::vector<model::Song>& songs,
-                                          const std::atomic<bool>* cancel) {
-  INFO("Extract songs from playlist URL=", url);
-  const int max_entries = util::IsYoutubeMixUrl(url) ? kMixMaxSongs : 0;
+                                          const std::atomic<bool>* cancel, int skip) {
+  INFO("Extract songs from playlist URL=", url, " skip=", skip);
+  const bool is_mix = util::IsYoutubeMixUrl(url);
 
   return ListEntries(
-      url, max_entries, [&songs](const nlohmann::json& info) { return ParsePlaylist(info, songs); },
-      cancel);
+      url, is_mix ? kMixMaxSongs : 0,
+      [&songs](const nlohmann::json& info) { return ParsePlaylist(info, songs); }, cancel,
+      is_mix ? skip : 0);
 }
 
 /* ********************************************************************************************** */
@@ -212,8 +214,7 @@ error::Code YtDlpWrapper::MatchSongs(std::vector<model::Song>& songs, std::atomi
   std::atomic<error::Code> failure = error::kSuccess;
 
   auto set_url = [&songs](size_t index, const std::string& id) {
-    songs[index].stream_info =
-        model::StreamInfo{.base_url = "https://www.youtube.com/watch?v=" + id};
+    songs[index].stream_info = model::StreamInfo{.base_url = std::string{kWatchUrl} + id};
   };
 
   // Each worker searches its own share of songs (and only writes to them)
@@ -236,16 +237,11 @@ error::Code YtDlpWrapper::MatchSongs(std::vector<model::Song>& songs, std::atomi
     };
 
     // First, on YouTube Music (audio only, without any intro from music video)
-    auto music_url = [](const model::Song& song) {
-      return std::string{kMusicSearchUrl} + util::EncodeUrlQuery(song.artist + " " + song.title) +
-             std::string{kMusicSongsSection};
-    };
-
-    auto results = search(share, music_url);
+    auto results = search(share, GetMusicSearchUrl);
     std::vector<size_t> missing;
 
     for (size_t index : share) {
-      auto it = results.find(music_url(songs[index]));
+      auto it = results.find(GetMusicSearchUrl(songs[index]));
       auto id = it != results.end() ? PickByTitle(it->second, songs[index].title) : std::nullopt;
 
       if (!id) {
@@ -260,14 +256,10 @@ error::Code YtDlpWrapper::MatchSongs(std::vector<model::Song>& songs, std::atomi
     if (missing.empty() || stop) return;
 
     // Then, on YouTube itself
-    auto video_url = [](const model::Song& song) {
-      return std::string{kVideoSearchPrefix} + song.artist + " " + song.title;
-    };
-
-    results = search(missing, video_url);
+    results = search(missing, GetVideoSearch);
 
     for (size_t index : missing) {
-      auto it = results.find(video_url(songs[index]));
+      auto it = results.find(GetVideoSearch(songs[index]));
       if (auto id = it != results.end()
                         ? PickByDuration(it->second, songs[index].title, songs[index].duration)
                         : std::nullopt;
@@ -343,8 +335,22 @@ error::Code YtDlpWrapper::Search(const std::string& program,
 
 /* ********************************************************************************************** */
 
+std::string YtDlpWrapper::GetMusicSearchUrl(const model::Song& song) {
+  return std::string{kMusicSearchUrl} + util::EncodeUrlQuery(song.artist + " " + song.title) +
+         std::string{kMusicSongsSection};
+}
+
+/* ********************************************************************************************** */
+
+std::string YtDlpWrapper::GetVideoSearch(const model::Song& song) {
+  return std::string{kVideoSearchPrefix} + song.artist + " " + song.title;
+}
+
+/* ********************************************************************************************** */
+
 std::optional<std::string> YtDlpWrapper::PickByTitle(const nlohmann::json& entries,
-                                                     const std::string& title) {
+                                                     const std::string& title,
+                                                     const std::set<std::string>& skipped) {
   if (!entries.is_array()) return std::nullopt;
 
   // Try exact title first, as text in brackets may tell apart another version of the same song
@@ -353,7 +359,8 @@ std::optional<std::string> YtDlpWrapper::PickByTitle(const nlohmann::json& entri
       const std::string id = GetOr<std::string>(entry, "id", "");
       const std::string found = GetOr<std::string>(entry, "title", "");
 
-      if (!id.empty() && util::same_title(found, title, relaxed)) return id;
+      if (id.empty() || skipped.count(id) > 0) continue;
+      if (util::same_title(found, title, relaxed)) return id;
     }
   }
 
@@ -364,7 +371,8 @@ std::optional<std::string> YtDlpWrapper::PickByTitle(const nlohmann::json& entri
 
 std::optional<std::string> YtDlpWrapper::PickByDuration(const nlohmann::json& entries,
                                                         const std::string& title,
-                                                        uint32_t duration) {
+                                                        uint32_t duration,
+                                                        const std::set<std::string>& skipped) {
   if (!entries.is_array() || duration == 0) return std::nullopt;
 
   auto is_live = [](const std::string& text) {
@@ -381,7 +389,7 @@ std::optional<std::string> YtDlpWrapper::PickByDuration(const nlohmann::json& en
     const std::string id = GetOr<std::string>(entry, "id", "");
     const auto found = static_cast<uint32_t>(GetOr<double>(entry, "duration", 0));
 
-    if (id.empty() || found == 0) continue;
+    if (id.empty() || found == 0 || skipped.count(id) > 0) continue;
     if (!live && is_live(GetOr<std::string>(entry, "title", ""))) continue;
 
     const uint32_t difference = found > duration ? found - duration : duration - found;
@@ -400,7 +408,7 @@ std::optional<std::string> YtDlpWrapper::PickByDuration(const nlohmann::json& en
 error::Code YtDlpWrapper::ListEntries(
     const std::string& url, int max_entries,
     const std::function<error::Code(const nlohmann::json&)>& parse,
-    const std::atomic<bool>* cancel) {
+    const std::atomic<bool>* cancel, int skip) {
   auto program = util::FindExecutable(std::string{kProgram});
 
   if (!program) {
@@ -412,8 +420,13 @@ error::Code YtDlpWrapper::ListEntries(
   std::string output;
   std::vector<std::string> options{"--flat-playlist", "--dump-single-json", "--no-warnings"};
 
+  // Program counts entries from 1
+  if (skip > 0) {
+    options.insert(options.end(), {"--playlist-start", std::to_string(skip + 1)});
+  }
+
   if (max_entries > 0) {
-    options.insert(options.end(), {"--playlist-end", std::to_string(max_entries)});
+    options.insert(options.end(), {"--playlist-end", std::to_string(skip + max_entries)});
   }
 
   if (error::Code result = Run(program->string(), options, {url}, output, cancel);
@@ -709,6 +722,68 @@ bool YtDlpWrapper::Forget(const model::Song& song) {
   songs_kept_.erase(it);
 
   return reused;
+}
+
+/* ********************************************************************************************** */
+
+error::Code YtDlpWrapper::FindAlternatives(const model::Song& song, std::vector<std::string>& urls) {
+  urls.clear();
+
+  // Without artist and title, there is nothing to search for
+  if (!song.stream_info.has_value() || song.artist.empty() || song.title.empty()) {
+    return error::kSuccess;
+  }
+
+  auto program = util::FindExecutable(std::string{kProgram});
+
+  if (!program) {
+    WARN("Cannot find ", kProgram, " in PATH to find alternatives for song=", song);
+    return error::kStreamFetcherNotFound;
+  }
+
+  // Video can only be picked from YouTube when duration is known (saved songs do not keep it)
+  const std::string music = GetMusicSearchUrl(song);
+  const std::string video = GetVideoSearch(song);
+
+  std::vector<std::string> searches{music};
+  if (song.duration > 0) searches.push_back(video);
+
+  std::map<std::string, nlohmann::json> results;
+
+  if (error::Code result = Search(program->string(), searches, results, nullptr);
+      result != error::kSuccess) {
+    return result;
+  }
+
+  // Video from song is never picked again (its URL may be written in another way, e.g. youtu.be)
+  const std::string unavailable = util::ShortenYoutubeUrl(song.stream_info->base_url);
+  std::set<std::string> skipped;
+
+  auto collect = [&](const std::string& search, const auto& pick) {
+    auto it = results.find(search);
+    if (it == results.end()) return;
+
+    while (urls.size() < kMaxAlternatives) {
+      std::optional<std::string> id = pick(it->second);
+      if (!id) return;
+
+      skipped.insert(*id);
+
+      std::string url = std::string{kWatchUrl} + *id;
+      if (util::ShortenYoutubeUrl(url) != unavailable) urls.push_back(std::move(url));
+    }
+  };
+
+  collect(music, [&](const nlohmann::json& entries) {
+    return PickByTitle(entries, song.title, skipped);
+  });
+
+  collect(video, [&](const nlohmann::json& entries) {
+    return PickByDuration(entries, song.title, song.duration, skipped);
+  });
+
+  INFO("Found alternatives for song=", song, " urls=", urls.size());
+  return error::kSuccess;
 }
 
 /* ********************************************************************************************** */

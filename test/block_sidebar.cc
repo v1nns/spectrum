@@ -33,6 +33,7 @@ namespace {
 
 using ::testing::_;
 using ::testing::AllOf;
+using ::testing::AnyNumber;
 using ::testing::DoAll;
 using ::testing::Eq;
 using ::testing::Field;
@@ -41,6 +42,7 @@ using ::testing::InSequence;
 using ::testing::Invoke;
 using ::testing::Not;
 using ::testing::Return;
+using ::testing::SaveArg;
 using ::testing::SetArgReferee;
 using ::testing::StrEq;
 using ::testing::VariantWith;
@@ -1754,6 +1756,55 @@ TEST_F(SidebarTest, SearchOnPlaylistAndNotify) {
 
 /* ********************************************************************************************** */
 
+TEST_F(SidebarTest, SaveAllPlaylistsWhileSearching) {
+  model::Playlists data{{
+      model::Playlist{
+          .index = 0,
+          .name = "Chill mix",
+          .songs = {model::Song{.filepath = "chilling 1.mp3"},
+                    model::Song{.filepath = "chilling 2.mp3"}},
+      },
+      model::Playlist{
+          .index = 1,
+          .name = "Lofi",
+          .songs = {model::Song{.filepath = "lofi 1.mp3"}, model::Song{.filepath = "lofi 2.mp3"}},
+      },
+  }};
+
+  EXPECT_CALL(*file_handler_mock_, ParsePlaylists(_))
+      .WillOnce(DoAll(SetArgReferee<0>(data), Return(true)));
+  EXPECT_CALL(*dispatcher, SendEvent(_)).Times(AnyNumber());
+
+  block->OnEvent(ftxui::Event::F2);
+
+  // Search shows only a single song from a single playlist
+  std::string typed{"/lofi 2"};
+  utils::QueueCharacterEvents(*block, typed);
+
+  // But playlists are saved with all their songs when a song starts playing
+  model::Playlists saved;
+  EXPECT_CALL(*file_handler_mock_, SavePlaylists(_))
+      .WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
+
+  auto sidebar = std::static_pointer_cast<interface::Sidebar>(block);
+  sidebar->OnCustomEvent(interface::CustomEvent::UpdateSongInfo(
+      model::Song{.index = 1, .filepath = "lofi 2.mp3", .playlist = "Lofi"}));
+
+  // Song playing is also updated with its information, so only compare what identifies them
+  auto files = [](const model::Playlists& playlists) {
+    std::vector<std::string> result;
+    for (const auto& playlist : playlists) {
+      result.push_back(playlist.name);
+      for (const auto& song : playlist.songs) result.push_back(song.filepath.string());
+    }
+    return result;
+  };
+
+  EXPECT_EQ(files(saved), files(data));
+}
+
+/* ********************************************************************************************** */
+
 TEST_F(SidebarTest, NotifyLastPlaylist) {
   model::Playlists data{{
       model::Playlist{
@@ -2374,6 +2425,77 @@ TEST_F(SidebarTest, SaveExistentPlaylistIntoFile) {
 ╰────────────────────────────────────╯)";
 
   EXPECT_THAT(rendered, StrEq(expected));
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(SidebarTest, ReplaceSongUrlInPlaylists) {
+  const std::string unavailable = "https://www.youtube.com/watch?v=unavailable";
+  const std::string found = "https://www.youtube.com/watch?v=found";
+
+  auto from_url = [](const std::string& artist, const std::string& title, const std::string& url) {
+    return model::Song{
+        .artist = artist, .title = title, .stream_info = model::StreamInfo{.base_url = url}};
+  };
+
+  model::Playlists data{
+      model::Playlist{
+          .index = 0,
+          .name = "Outsider house",
+          .songs = {from_url("wiv", "i love u.", unavailable),
+                    from_url("wiv", "fly...", "https://www.youtube.com/watch?v=fly")},
+      },
+      model::Playlist{
+          .index = 1,
+          .name = "Chill mix",
+          .songs = {model::Song{.filepath = "chilling 1.mp3"}},
+      },
+      model::Playlist{
+          .index = 2,
+          .name = "Favorites",
+          .songs = {from_url("wiv", "i love u.", unavailable)},
+      },
+  };
+
+  EXPECT_CALL(*file_handler_mock_, ParsePlaylists(_))
+      .WillOnce(DoAll(SetArgReferee<0>(data), Return(true)));
+
+  block->OnEvent(ftxui::Event::F2);
+  block->OnEvent(ftxui::Event::F1);
+
+  auto sidebar = std::static_pointer_cast<interface::Sidebar>(block);
+
+  // Song is replaced in every playlist (even while playlists tab is not active), keeping the rest
+  model::Playlists expected = data;
+  expected[0].songs[0].stream_info->base_url = found;
+  expected[2].songs[0].stream_info->base_url = found;
+
+  model::Playlists saved;
+  EXPECT_CALL(*file_handler_mock_, SavePlaylists(_))
+      .WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
+
+  sidebar->OnCustomEvent(interface::CustomEvent::ReplaceSongUrl(
+      model::UrlReplacement{.previous = unavailable, .current = found}));
+
+  // Songs are compared without their URL, so check it as well
+  auto urls = [](const model::Playlists& playlists) {
+    std::vector<std::string> result;
+    for (const auto& playlist : playlists) {
+      for (const auto& song : playlist.songs) {
+        result.push_back(song.stream_info ? song.stream_info->base_url : song.filepath.string());
+      }
+    }
+    return result;
+  };
+
+  EXPECT_EQ(saved, expected);
+  EXPECT_EQ(urls(saved), urls(expected));
+
+  // URL that is not in any playlist does not change anything
+  EXPECT_CALL(*file_handler_mock_, SavePlaylists(_)).Times(0);
+
+  sidebar->OnCustomEvent(interface::CustomEvent::ReplaceSongUrl(
+      model::UrlReplacement{.previous = "https://www.youtube.com/watch?v=other", .current = found}));
 }
 
 /* ********************************************************************************************** */

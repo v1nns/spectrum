@@ -247,6 +247,22 @@ class Player : public AudioControl {
   error::Code OpenSong(bool& interrupted);
 
   /**
+   * @brief Wait for stream to be available (when current song comes from URL, whose information
+   * was already fetched) and open song on decoder
+   * @param interrupted Set to true when user asked to stop it while waiting for stream (out)
+   * @return error::Code Application error code
+   */
+  error::Code OpenDecoder(bool& interrupted);
+
+  /**
+   * @brief Open another video with the same song as the current one, whose video is not available
+   * anymore. When one of them is opened, playlist and UI are told to use it from now on
+   * @param interrupted Set to true when user asked to stop it while waiting for stream (out)
+   * @return error::Code Application error code (song is not available, when none could be opened)
+   */
+  error::Code OpenAlternative(bool& interrupted);
+
+  /**
    * @brief Check if streaming URL from current song has expired (or is about to), which means that
    * site would refuse any new request to read from it
    * @return True if current song comes from URL that has expired, False if not (or if unknown)

@@ -37,6 +37,10 @@ class UrlInput : public Element {
 
     Status status;        //!< Outcome
     std::string message;  //!< Message to display (if empty for accepted URL, default one is used)
+
+    //! Action done when the same URL is submitted again (e.g. "load more"). If not empty, URL is
+    //! kept after being accepted and this action is shown as hint, until URL is changed
+    std::string again = "";
   };
 
   /**
@@ -126,6 +130,7 @@ class UrlInput : public Element {
 
   std::string label_;    //!< Text displayed above input
   std::string action_ = "add";  //!< Action done when text is submitted (shown as hint)
+  std::string action_again_;    //!< Action done when the same text is submitted again
   std::string success_;  //!< Message displayed after URL is accepted
   Callback on_submit_;   //!< Callback triggered when URL is submitted
 
