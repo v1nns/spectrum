@@ -46,8 +46,8 @@ class YtDlpWrapper : public web::StreamFetcher {
   //! Option for program to read cookies from a browser and send them to site
   static constexpr std::string_view kOptionCookies = "--cookies-from-browser";
 
-  //! Maximum songs imported from a YouTube mix (it never ends, so program would list hundreds of
-  //! them, while YouTube itself shows only a few dozen)
+  //! Maximum songs imported at once from a YouTube mix (it never ends, so program would list
+  //! hundreds of them, while YouTube itself shows only a few dozen). More are listed on request
   static constexpr int kMixMaxSongs = 50;
 
   //! Maximum channels listed when searching for an artist (the first ones are the most relevant)
@@ -152,10 +152,11 @@ class YtDlpWrapper : public web::StreamFetcher {
    * @param url YouTube playlist URL
    * @param songs List of songs from playlist (out)
    * @param cancel Flag to cancel extraction while it is running (optional)
+   * @param skip Number of songs skipped from the start (only for a mix, to list its next songs)
    * @return Error code from operation
    */
   static error::Code ExtractPlaylist(const std::string& url, std::vector<model::Song>& songs,
-                                     const std::atomic<bool>* cancel = nullptr);
+                                     const std::atomic<bool>* cancel = nullptr, int skip = 0);
 
   /**
    * @brief Search YouTube for channels from the given artist. Topic channels (e.g. "Artist -
@@ -323,11 +324,12 @@ class YtDlpWrapper : public web::StreamFetcher {
    * @param max_entries Maximum number of entries listed (0 for no limit)
    * @param parse Function to parse program output
    * @param cancel Flag to cancel program while it is running (optional)
+   * @param skip Number of entries skipped from the start (not counted in max_entries)
    * @return Error code from operation
    */
   static error::Code ListEntries(const std::string& url, int max_entries,
                                  const std::function<error::Code(const nlohmann::json&)>& parse,
-                                 const std::atomic<bool>* cancel);
+                                 const std::atomic<bool>* cancel, int skip = 0);
 
   /**
    * @brief Run program once to search all the given texts (or URLs from a search), listing a few

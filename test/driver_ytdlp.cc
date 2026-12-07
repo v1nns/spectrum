@@ -1037,6 +1037,25 @@ TEST_F(YtDlpProgramTest, ExtractPlaylistLimitsOnlyMix) {
 
 /* ********************************************************************************************** */
 
+TEST_F(YtDlpProgramTest, ExtractNextSongsOnlyFromMix) {
+  InstallProgram("echo \"$*\" >> " + (dir / "calls").string() +
+                 R"sh(; printf '%s' '{"title": "Mix", "entries": []}')sh");
+
+  const std::string mix_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ";
+  std::vector<model::Song> songs;
+  ASSERT_EQ(driver::YtDlpWrapper::ExtractPlaylist(mix_url, songs, nullptr, 50), error::kSuccess);
+  ASSERT_EQ(driver::YtDlpWrapper::ExtractPlaylist(kPlaylistUrl, songs, nullptr, 50),
+            error::kSuccess);
+
+  // Mix lists its next songs, while any other playlist is always listed whole
+  EXPECT_THAT(GetCalls(),
+              ElementsAre(HasSubstr("--no-warnings --playlist-start 51 --playlist-end 100 -- " +
+                                    mix_url),
+                          HasSubstr("--no-warnings -- " + std::string{kPlaylistUrl})));
+}
+
+/* ********************************************************************************************** */
+
 TEST_F(YtDlpProgramTest, ExtractPlaylistFails) {
   std::vector<model::Song> songs{CreateSong()};
 

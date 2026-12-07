@@ -128,13 +128,14 @@ bool YtDlpWrapper::IsAvailable() { return util::FindExecutable(std::string{kProg
 /* ********************************************************************************************** */
 
 error::Code YtDlpWrapper::ExtractPlaylist(const std::string& url, std::vector<model::Song>& songs,
-                                          const std::atomic<bool>* cancel) {
-  INFO("Extract songs from playlist URL=", url);
-  const int max_entries = util::IsYoutubeMixUrl(url) ? kMixMaxSongs : 0;
+                                          const std::atomic<bool>* cancel, int skip) {
+  INFO("Extract songs from playlist URL=", url, " skip=", skip);
+  const bool is_mix = util::IsYoutubeMixUrl(url);
 
   return ListEntries(
-      url, max_entries, [&songs](const nlohmann::json& info) { return ParsePlaylist(info, songs); },
-      cancel);
+      url, is_mix ? kMixMaxSongs : 0,
+      [&songs](const nlohmann::json& info) { return ParsePlaylist(info, songs); }, cancel,
+      is_mix ? skip : 0);
 }
 
 /* ********************************************************************************************** */
@@ -407,7 +408,7 @@ std::optional<std::string> YtDlpWrapper::PickByDuration(const nlohmann::json& en
 error::Code YtDlpWrapper::ListEntries(
     const std::string& url, int max_entries,
     const std::function<error::Code(const nlohmann::json&)>& parse,
-    const std::atomic<bool>* cancel) {
+    const std::atomic<bool>* cancel, int skip) {
   auto program = util::FindExecutable(std::string{kProgram});
 
   if (!program) {
@@ -419,8 +420,13 @@ error::Code YtDlpWrapper::ListEntries(
   std::string output;
   std::vector<std::string> options{"--flat-playlist", "--dump-single-json", "--no-warnings"};
 
+  // Program counts entries from 1
+  if (skip > 0) {
+    options.insert(options.end(), {"--playlist-start", std::to_string(skip + 1)});
+  }
+
   if (max_entries > 0) {
-    options.insert(options.end(), {"--playlist-end", std::to_string(max_entries)});
+    options.insert(options.end(), {"--playlist-end", std::to_string(skip + max_entries)});
   }
 
   if (error::Code result = Run(program->string(), options, {url}, output, cancel);
