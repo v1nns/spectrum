@@ -4,6 +4,16 @@
 
 namespace interface::internal {
 
+namespace {
+
+//! Check if entry searches somewhere else (or mixes songs), which is an action instead of a result
+bool IsAction(YoutubeMenu::Row::Kind kind) {
+  using Kind = YoutubeMenu::Row::Kind;
+  return kind == Kind::SearchChannels || kind == Kind::SearchPlaylists || kind == Kind::Mix;
+}
+
+}  // namespace
+
 YoutubeMenu::YoutubeMenu(const std::shared_ptr<EventDispatcher>& dispatcher,
                          const TextAnimation::Callback& force_refresh, const Callback& on_click,
                          const StateCallback& get_state)
@@ -17,8 +27,10 @@ void YoutubeMenu::UpdateStyleImpl() {
   style_ = Style{
       .mark = ftxui::color(theme.dialog.menu_tag) | ftxui::bold,
       .missing = ftxui::color(theme.dialog.error) | ftxui::bold,
-      .detail = ftxui::color(theme.dialog.hint),
-      .fallback = ftxui::color(theme.dialog.hint),
+      .arrow = ftxui::color(theme.dialog.hint),
+      .detail = ftxui::color(theme.dialog.menu_detail),
+      .action = ftxui::color(theme.dialog.menu_action),
+      .separator = ftxui::color(theme.dialog.pane_border),
       .entry = Colored(theme.dialog.menu_song),
   };
 }
@@ -49,8 +61,8 @@ ftxui::Element YoutubeMenu::RenderImpl() {
     ftxui::Decorator style = is_selected ? (is_focused ? type.selected_focused : type.selected)
                                          : (is_focused ? type.focused : type.normal);
 
-    const bool fallback = entry.kind == Kind::SearchChannels || entry.kind == Kind::SearchPlaylists;
-    if (fallback && !is_selected && !is_focused) style = style_.fallback;
+    const bool action = IsAction(entry.kind);
+    if (action && !is_selected && !is_focused) style = style_.action;
 
     // Group and release have an arrow telling whether they are expanded (except a release that is
     // never expanded), and what they contain is indented below them
@@ -83,10 +95,15 @@ ftxui::Element YoutubeMenu::RenderImpl() {
 
     const std::string detail = state.detail.value_or(entry.detail);
 
+    // Actions are set apart from the results listed above them
+    if (action && i > 0 && !IsAction(entries_.at(i - 1).kind)) {
+      menu_entries.push_back(ftxui::separatorLight() | style_.separator);
+    }
+
     menu_entries.push_back(
         ftxui::hbox({
             RenderPrefix(is_selected),
-            ftxui::text(lead) | style_.detail,
+            ftxui::text(lead) | style_.arrow,
             ftxui::text(mark) | (state.mark == Mark::Missing ? style_.missing : style_.mark),
             ellipsized_text(entry.text, 1) | style |
                 (entry.kind == Kind::Group ? ftxui::bold : ftxui::nothing) | ftxui::xflex,

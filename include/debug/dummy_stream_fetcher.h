@@ -116,6 +116,15 @@ class DummyStreamFetcher : public web::StreamFetcher {
                                      const std::atomic<bool>* = nullptr) {
     return error::kStreamFetchFailed;
   }
+
+  /**
+   * @brief Search playlists with the given text, to mix their songs
+   * @return Always an error, as there is nothing to search
+   */
+  static error::Code SearchMixPlaylists(const std::string&, std::vector<model::YoutubeRelease>&,
+                                        const std::atomic<bool>* = nullptr) {
+    return error::kStreamFetchFailed;
+  }
 };
 
 }  // namespace driver

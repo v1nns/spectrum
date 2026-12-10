@@ -194,6 +194,18 @@ class YtDlpWrapper : public web::StreamFetcher {
                                      const std::atomic<bool>* cancel = nullptr);
 
   /**
+   * @brief Search YouTube for playlists with the given text (e.g. a music genre), to mix their
+   * songs
+   * @param query Text to search
+   * @param playlists List of playlists found (out)
+   * @param cancel Flag to cancel search while it is running (optional)
+   * @return Error code from operation
+   */
+  static error::Code SearchMixPlaylists(const std::string& query,
+                                        std::vector<model::YoutubeRelease>& playlists,
+                                        const std::atomic<bool>* cancel = nullptr);
+
+  /**
    * @brief Find each song on YouTube, from its artist, title and duration (e.g. songs from an album
    * listed by MusicBrainz). Song is first searched on YouTube Music (whose results are audio only,
    * matched by title), then on YouTube itself (matched by duration). Searches are split between a

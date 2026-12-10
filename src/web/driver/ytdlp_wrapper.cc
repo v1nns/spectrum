@@ -191,6 +191,21 @@ error::Code YtDlpWrapper::SearchPlaylists(const std::string& query,
 
 /* ********************************************************************************************** */
 
+error::Code YtDlpWrapper::SearchMixPlaylists(const std::string& query,
+                                             std::vector<model::YoutubeRelease>& playlists,
+                                             const std::atomic<bool>* cancel) {
+  INFO("Search playlists to mix=", std::quoted(query));
+
+  const std::string url =
+      std::string{kSearchUrl} + util::EncodeUrlQuery(query) + std::string{kPlaylistsFilter};
+
+  return ListEntries(
+      url, kSearchMaxPlaylists,
+      [&playlists](const nlohmann::json& info) { return ParseReleases(info, playlists); }, cancel);
+}
+
+/* ********************************************************************************************** */
+
 error::Code YtDlpWrapper::MatchSongs(std::vector<model::Song>& songs, std::atomic<int>* progress,
                                      const std::atomic<bool>* cancel) {
   // Songs found before are not searched again

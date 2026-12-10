@@ -38,6 +38,7 @@ namespace {
 
 using ::testing::_;
 using ::testing::AllOf;
+using ::testing::ContainsRegex;
 using ::testing::DoAll;
 using ::testing::ElementsAre;
 using ::testing::Eq;
@@ -1524,6 +1525,10 @@ TEST_F(PlaylistDialogTest, SearchArtistAndAddReleasesOrTracks) {
   EXPECT_THAT(rendered, HasSubstr("Sigur          Person · NO"));
   EXPECT_THAT(rendered, HasSubstr("Search playlists for \"sig…"));
 
+  // Options to search YouTube are actions, set apart from artists found by a line
+  EXPECT_THAT(rendered,
+              ContainsRegex("Person · NO[^\n]*\n[^\n]*│ (─)+ │[^\n]*\n[^\n]*Search YouTube"));
+
   // Open artist to list its releases grouped by type, newest first (and only the main types)
   dialog->OnEvent(ftxui::Event::Return);
   rendered = RenderUntil("Sigur Rós · 3 releases");
@@ -1962,6 +1967,229 @@ TEST_F(PlaylistDialogTest, SearchYoutubeWhenArtistIsNotFound) {
   EXPECT_THAT(rendered, HasSubstr("URL or artist name:"));
   EXPECT_THAT(rendered, HasSubstr("  cartola"));
   EXPECT_TRUE(dialog->IsVisible());
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(PlaylistDialogTest, MixSongsFromPlaylistsAndLoadMore) {
+  std::atomic<int> searched = 0;     // Searches for playlists
+  std::vector<std::string> fetched;  // Playlists fetched
+
+  interface::ArtistBrowser::FetchCallbacks search_cbs{
+      .search_artists =
+          [](const std::string&, std::vector<model::Artist>& artists, const std::atomic<bool>*) {
+            artists.clear();
+            return error::kSuccess;
+          },
+      .search_mix =
+          [&searched](const std::string& query, std::vector<model::YoutubeRelease>& playlists,
+                      const std::atomic<bool>*) {
+            EXPECT_THAT(query, StrEq("shoegaze"));
+            searched++;
+
+            for (int i = 1; i <= 7; ++i) {
+              const std::string id = "PL" + std::to_string(i);
+              playlists.push_back(model::YoutubeRelease{.id = id, .title = "Shoegaze " + id});
+            }
+
+            return error::kSuccess;
+          },
+  };
+
+  // Song from playlist, as "P<playlist> song <position>" (with an URL from its title)
+  auto song = [](int playlist, int position) {
+    const std::string title = "P" + std::to_string(playlist) + " song " + std::to_string(position);
+    return StreamSong(title, title);
+  };
+
+  // First five playlists have 12 songs each, and the other two have fewer songs (and one of them
+  // has a video too long to be a song, like a whole album)
+  auto fetch_playlist = [&fetched, &song](const std::string& url, std::vector<model::Song>& songs,
+                                          const std::atomic<bool>*, int) {
+    fetched.push_back(url);
+    const int playlist = url.back() - '0';
+
+    const int count = playlist <= 5 ? 12 : (playlist == 6 ? 3 : 2);
+    for (int i = 0; i < count; ++i) songs.push_back(song(playlist, i));
+
+    // Same video as one from first playlist
+    if (playlist == 2) songs[0].stream_info = song(1, 0).stream_info;
+    if (playlist == 7) songs[0].stream_info = song(1, 5).stream_info;
+
+    // Same song as one from first playlist, but another video
+    if (playlist == 3) songs[1].title = "P1 song 1";
+
+    if (playlist == 6) songs.push_back(StreamSong("Full album", "Full album", 15 * 60 + 1));
+
+    return error::kSuccess;
+  };
+
+  dialog = std::make_unique<interface::PlaylistDialog>(
+      dispatcher, contains_audio_cb.AsStdFunction(), LISTDIR_PATH, nullptr, fetch_playlist,
+      search_cbs);
+
+  EXPECT_CALL(*dispatcher, SendEvent(_)).Times(::testing::AnyNumber());
+
+  // Playlist already has a song from mix
+  model::PlaylistOperation operation{
+      .action = model::PlaylistOperation::Operation::Modify,
+      .playlist = model::Playlist{.index = 0, .name = "Dreamy", .songs = {song(3, 2)}}};
+  GetPlaylistDialog()->Open(operation);
+
+  dialog->OnEvent(ftxui::Event::F2);
+  utils::QueueCharacterEvents(*dialog, "shoegaze");
+  dialog->OnEvent(ftxui::Event::Return);
+
+  std::string rendered = RenderUntil("✗ No artists found");
+  EXPECT_THAT(rendered, HasSubstr("✗ No artists found"));
+  EXPECT_THAT(rendered, HasSubstr("Mix of \"shoegaze\" playlis…"));
+
+  // Without artists, there is nothing to set actions apart from
+  EXPECT_THAT(rendered, Not(ContainsRegex("│ (─)+ │")));
+
+  // Mix songs from the first five playlists, taking turns between them, and add 50 of them
+  dialog->OnEvent(ftxui::Event::Character('j'));
+  dialog->OnEvent(ftxui::Event::Character('j'));
+  dialog->OnEvent(ftxui::Event::Return);
+
+  EXPECT_THAT(RenderUntil("50 added"), HasSubstr("50 added"));
+  EXPECT_THAT(searched.load(), Eq(1));
+  EXPECT_THAT(fetched, ElementsAre("https://www.youtube.com/playlist?list=PL1",
+                                   "https://www.youtube.com/playlist?list=PL2",
+                                   "https://www.youtube.com/playlist?list=PL3",
+                                   "https://www.youtube.com/playlist?list=PL4",
+                                   "https://www.youtube.com/playlist?list=PL5"));
+
+  // Exactly 50 songs were added (repeated songs and the one already in playlist are not counted)
+  dialog->OnEvent(ftxui::Event::Tab);
+  dialog->OnEvent(ftxui::Event::End);
+  EXPECT_THAT(Render(), HasSubstr("▶ [yt] P3 song 10 "));
+  dialog->OnEvent(ftxui::Event::Tab);
+
+  // Load more: songs left are not enough, so the next playlists are mixed too, until none is left
+  dialog->OnEvent(ftxui::Event::Return);
+  EXPECT_THAT(RenderUntil("all added"), HasSubstr("all added"));
+  EXPECT_THAT(searched.load(), Eq(1));
+  EXPECT_THAT(fetched.size(), Eq(7));
+
+  // Nothing else to add
+  dialog->OnEvent(ftxui::Event::Return);
+  EXPECT_THAT(Render(), HasSubstr("all added"));
+  EXPECT_THAT(fetched.size(), Eq(7));
+
+  // Save playlist with songs added after the one it already had
+  EXPECT_CALL(*dispatcher,
+              SendEvent(Field(&interface::CustomEvent::id,
+                              interface::CustomEvent::Identifier::SavePlaylistsToFile)))
+      .WillOnce(Invoke([](const interface::CustomEvent event) {
+        auto content = event.GetContent<model::Playlist>();
+
+        std::vector<std::string> titles;
+        for (const auto& s : content.songs) titles.push_back(s.title);
+
+        ASSERT_THAT(titles.size(), Eq(62));
+        EXPECT_THAT(std::vector(titles.begin(), titles.begin() + 8),
+                    ElementsAre("P3 song 2", "P1 song 0", "P3 song 0", "P4 song 0", "P5 song 0",
+                                "P1 song 1", "P2 song 1", "P4 song 1"));
+
+        // First 50 songs added end in the same turn of the song already in playlist was skipped
+        EXPECT_THAT(titles[50], StrEq("P3 song 10"));
+        EXPECT_THAT(std::vector(titles.begin() + 51, titles.end()),
+                    ElementsAre("P4 song 10", "P5 song 10", "P1 song 11", "P2 song 11",
+                                "P3 song 11", "P4 song 11", "P5 song 11", "P6 song 0", "P6 song 1",
+                                "P7 song 1", "P6 song 2"));
+      }));
+
+  dialog->OnEvent(ftxui::Event::Escape);
+  dialog->OnEvent(ftxui::Event::Escape);
+  dialog->OnEvent(ftxui::Event::Tab);
+  dialog->OnEvent(ftxui::Event::Character('s'));
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(PlaylistDialogTest, ShowWhyPlaylistsCannotBeMixed) {
+  std::vector<std::string> fetched;  // Playlists fetched
+
+  interface::ArtistBrowser::FetchCallbacks search_cbs{
+      .search_artists =
+          [](const std::string&, std::vector<model::Artist>& artists, const std::atomic<bool>*) {
+            artists.clear();
+            return error::kSuccess;
+          },
+      .search_mix =
+          [](const std::string& query, std::vector<model::YoutubeRelease>& playlists,
+             const std::atomic<bool>*) {
+            if (query == "blocked") return error::kStreamBlocked;
+
+            // Six playlists, as the first five cannot be fetched
+            if (query == "broken") {
+              for (int i = 1; i <= 6; ++i) {
+                playlists.push_back(model::YoutubeRelease{.id = "PL" + std::to_string(i)});
+              }
+            }
+
+            return error::kSuccess;
+          },
+  };
+
+  // Only the last playlist can be fetched
+  auto fetch_playlist = [&fetched](const std::string& url, std::vector<model::Song>& songs,
+                                   const std::atomic<bool>*, int) {
+    fetched.push_back(url);
+    if (url.back() != '6') return error::kStreamTimedOut;
+
+    songs = {StreamSong("Only song", "aaaaaaaaaaa")};
+    return error::kSuccess;
+  };
+
+  dialog = std::make_unique<interface::PlaylistDialog>(
+      dispatcher, contains_audio_cb.AsStdFunction(), LISTDIR_PATH, nullptr, fetch_playlist,
+      search_cbs);
+
+  EXPECT_CALL(*dispatcher, SendEvent(_)).Times(::testing::AnyNumber());
+
+  model::PlaylistOperation operation{.action = model::PlaylistOperation::Operation::Create};
+  GetPlaylistDialog()->Open(operation);
+
+  // Search the given text, then open mix
+  dialog->OnEvent(ftxui::Event::F2);
+
+  auto mix = [this](const std::string& query) {
+    utils::QueueCharacterEvents(*dialog, query);
+    dialog->OnEvent(ftxui::Event::Return);
+    EXPECT_THAT(RenderUntil("✗ No artists found"), HasSubstr("✗ No artists found"));
+
+    dialog->OnEvent(ftxui::Event::Character('j'));
+    dialog->OnEvent(ftxui::Event::Character('j'));
+    dialog->OnEvent(ftxui::Event::Return);
+  };
+
+  mix("blocked");
+  EXPECT_THAT(RenderUntil("✗ Refused by YouTube"), HasSubstr("✗ Refused by YouTube"));
+
+  dialog->OnEvent(ftxui::Event::Escape);
+  dialog->OnEvent(ftxui::Event::Escape);
+  mix("empty");
+  EXPECT_THAT(RenderUntil("✗ No playlists found"), HasSubstr("✗ No playlists found"));
+  EXPECT_THAT(fetched, IsEmpty());
+
+  // Every playlist fails, so nothing is added (but the next ones are mixed when it is opened again)
+  dialog->OnEvent(ftxui::Event::Escape);
+  dialog->OnEvent(ftxui::Event::Escape);
+  mix("broken");
+
+  std::string rendered = RenderUntil("✗ Took too long to answer");
+  EXPECT_THAT(rendered, HasSubstr("✗ Took too long to answer"));
+  EXPECT_THAT(rendered, HasSubstr("0 added"));
+  EXPECT_THAT(fetched.size(), Eq(5));
+
+  dialog->OnEvent(ftxui::Event::Return);
+  rendered = RenderUntil("all added");
+  EXPECT_THAT(rendered, HasSubstr("all added"));
+  EXPECT_THAT(rendered, HasSubstr("Only song"));
+  EXPECT_THAT(rendered, Not(HasSubstr("✗")));
+  EXPECT_THAT(fetched.size(), Eq(6));
 }
 
 /* ********************************************************************************************** */

@@ -122,6 +122,49 @@ std::optional<model::YoutubeRelease> FindOfficialRelease(
   return std::nullopt;
 }
 
+/**
+ * @brief Mix songs from playlists, taking turns between them (first song from each one, then the
+ * second one, and so on), skipping songs already mixed (same URL, or same artist and title) and
+ * songs longer than the given duration
+ * @param playlists Songs from each playlist
+ * @param keys Keys from songs already mixed (updated with the ones from songs mixed now)
+ * @param max_duration Longest song mixed, in seconds (songs without duration are mixed too)
+ * @return Songs mixed
+ */
+std::vector<model::Song> MixSongs(const std::vector<std::vector<model::Song>>& playlists,
+                                  std::set<std::string>& keys, uint32_t max_duration) {
+  std::vector<model::Song> mixed;
+
+  auto add = [&mixed, &keys, max_duration](const model::Song& song) {
+    if (song.duration > max_duration) return;
+
+    const std::string url = song.stream_info ? "url:" + song.stream_info->base_url : "";
+    const std::string name =
+        "song:" + util::normalize_title(song.artist) + "\n" + util::normalize_title(song.title);
+
+    if (keys.count(name) || (!url.empty() && keys.count(url))) return;
+
+    keys.insert(name);
+    if (!url.empty()) keys.insert(url);
+    mixed.push_back(song);
+  };
+
+  for (std::size_t i = 0;; ++i) {
+    bool any = false;
+
+    for (const auto& songs : playlists) {
+      if (i >= songs.size()) continue;
+
+      any = true;
+      add(songs[i]);
+    }
+
+    if (!any) break;
+  }
+
+  return mixed;
+}
+
 }  // namespace
 
 /* ********************************************************************************************** */
@@ -316,6 +359,8 @@ void ArtistBrowser::Reset() {
   releases_.clear();
   show_all_ = false;
   official_.reset();
+  mix_.reset();
+  mixing_ = false;
 
   status_.reset();
   loading_.reset();
@@ -354,6 +399,11 @@ bool ArtistBrowser::Open(const Row& row) {
     case Kind::SearchPlaylists:
       (level_ == Level::Artists ? artist_selected_ : channel_selected_) = row.index;
       OpenYoutubeReleases(std::nullopt);
+      return true;
+
+    case Kind::Mix:
+      artist_selected_ = row.index;
+      AddFromMix();
       return true;
 
     case Kind::Channel:
@@ -594,6 +644,125 @@ void ArtistBrowser::OpenYoutubeReleases(std::optional<int> channel) {
 
 /* ********************************************************************************************** */
 
+void ArtistBrowser::AddFromMix() {
+  error_.reset();
+
+  // Songs already mixed are enough (or there are no more playlists to mix)
+  if (mix_.has_value()) {
+    const auto pending = std::count_if(
+        mix_->songs.begin() + static_cast<std::ptrdiff_t>(mix_->next), mix_->songs.end(),
+        [this](const auto& song) { return !playlist_.contains(song); });
+
+    if (pending >= kMixSongs || mix_->fetched == mix_->playlists.size()) {
+      TakeFromMix();
+      return;
+    }
+  }
+
+  const bool search = !mix_.has_value();
+  std::vector<model::YoutubeRelease> playlists =
+      search ? std::vector<model::YoutubeRelease>{} : mix_->playlists;
+  const std::size_t fetched = search ? 0 : mix_->fetched;
+  std::set<std::string> keys = search ? std::set<std::string>{} : mix_->keys;
+
+  LOG("Mix songs from playlists for=", std::quoted(query_), " fetched=", fetched);
+
+  BackgroundJob::Task task =
+      [this, fetch = fetch_, query = query_, search, playlists = std::move(playlists), fetched,
+       keys = std::move(keys)](const std::atomic<bool>* cancel) mutable -> BackgroundJob::Result {
+    error::Code code = error::kSuccess;
+
+    if (search) {
+      code =
+          fetch.search_mix ? fetch.search_mix(query, playlists, cancel) : error::kStreamFetchFailed;
+
+      if (code != error::kSuccess || playlists.empty()) {
+        return [this, code] {
+          mixing_ = false;
+          error_ = code != error::kSuccess ? GetFailureReason(code, "Cannot search playlists")
+                                           : "No playlists found";
+        };
+      }
+    }
+
+    // Fetch songs from the next playlists (skipping the ones that cannot be fetched)
+    const std::size_t last =
+        std::min(playlists.size(), fetched + static_cast<std::size_t>(kMixPlaylists));
+    progress_total_ = static_cast<int>(last - fetched);
+
+    std::vector<std::vector<model::Song>> lists;
+
+    for (std::size_t i = fetched; i < last && !*cancel; ++i) {
+      std::vector<model::Song> songs;
+      error::Code result =
+          fetch.fetch_playlist
+              ? fetch.fetch_playlist(GetPlaylistUrl(playlists[i].id), songs, cancel)
+              : error::kStreamFetchFailed;
+
+      if (result == error::kSuccess) {
+        lists.push_back(std::move(songs));
+      } else {
+        code = result;
+      }
+
+      ++progress_;
+    }
+
+    std::vector<model::Song> mixed = MixSongs(lists, keys, kMixMaxDuration);
+
+    return [this, code, last, failed = lists.empty(), playlists = std::move(playlists),
+            keys = std::move(keys), mixed = std::move(mixed)]() mutable {
+      mixing_ = false;
+      progress_total_ = 0;
+
+      if (!mix_.has_value()) mix_ = Mix{.playlists = std::move(playlists)};
+
+      mix_->fetched = last;
+      mix_->keys = std::move(keys);
+      mix_->songs.insert(mix_->songs.end(), mixed.begin(), mixed.end());
+
+      if (failed) error_ = GetFailureReason(code, "Cannot load playlists");
+
+      LOG("Mixed songs=", mixed.size(), " total=", mix_->songs.size(), " playlists=", mix_->fetched,
+          "/", mix_->playlists.size());
+
+      TakeFromMix();
+      UpdateRows();
+    };
+  };
+
+  mixing_ = true;
+  progress_ = 0;
+  progress_total_ = 0;
+  job_.Start(task);
+}
+
+/* ********************************************************************************************** */
+
+void ArtistBrowser::TakeFromMix() {
+  std::vector<model::Song> songs;
+
+  while (mix_->next < mix_->songs.size() && songs.size() < static_cast<std::size_t>(kMixSongs)) {
+    const auto& song = mix_->songs.at(mix_->next++);
+    if (!playlist_.contains(song)) songs.push_back(song);
+  }
+
+  if (songs.empty()) return;
+
+  LOG("Add songs from mix=", songs.size());
+  mix_->added += static_cast<int>(songs.size());
+  playlist_.add(songs);
+}
+
+/* ********************************************************************************************** */
+
+bool ArtistBrowser::IsMixOver() const {
+  return mix_.has_value() && mix_->fetched == mix_->playlists.size() &&
+         mix_->next == mix_->songs.size();
+}
+
+/* ********************************************************************************************** */
+
 void ArtistBrowser::Toggle(const Row& row) {
   if (row.kind != Row::Kind::Release && row.kind != Row::Kind::Track) return;
 
@@ -798,6 +967,7 @@ void ArtistBrowser::Back() {
 
     status_.reset();
     loading_.reset();
+    mixing_ = false;
     progress_total_ = 0;
 
     // Search itself was stopped, so there is nothing to show
@@ -927,6 +1097,13 @@ void ArtistBrowser::UpdateRows() {
     rows.push_back(Row{.kind = Kind::SearchPlaylists,
                        .index = static_cast<int>(rows.size()),
                        .text = "Search playlists for \"" + query_ + "\""});
+
+    // Songs from playlists found may be mixed instead (e.g. when text is a music genre)
+    if (channels) {
+      rows.push_back(Row{.kind = Kind::Mix,
+                         .index = static_cast<int>(rows.size()),
+                         .text = "Mix of \"" + query_ + "\" playlists"});
+    }
   };
 
   switch (level_) {
@@ -1092,6 +1269,23 @@ ArtistBrowser::RowState ArtistBrowser::GetRowState(const Row& row) const {
 
   if (row.kind == Kind::Group) {
     return RowState{.expanded = groups_expanded_.at(static_cast<std::size_t>(row.index))};
+  }
+
+  // Mix shows playlists being fetched, or how many songs were added from it
+  if (row.kind == Kind::Mix) {
+    if (mixing_) {
+      std::string detail{spinner_frame(job_.GetElapsed())};
+      if (progress_total_ > 0) {
+        detail += " " + std::to_string(progress_) + "/" + std::to_string(progress_total_);
+      }
+
+      return RowState{.detail = detail};
+    }
+
+    if (IsMixOver()) return RowState{.detail = "all added"};
+    if (mix_.has_value()) return RowState{.detail = std::to_string(mix_->added) + " added"};
+
+    return RowState{};
   }
 
   if (row.kind != Kind::Release && row.kind != Kind::Track) return RowState{};

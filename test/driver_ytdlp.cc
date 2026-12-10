@@ -1114,12 +1114,19 @@ esac)sh");
   EXPECT_THAT(playlists, ElementsAre(model::YoutubeRelease{
                              .id = "PL67", .title = "Átta (Full Album)", .uploader = "Someone"}));
 
+  // Playlists to mix are searched only by the given text
+  playlists.clear();
+  ASSERT_EQ(driver::YtDlpWrapper::SearchMixPlaylists("dream pop", playlists), error::kSuccess);
+  EXPECT_THAT(playlists.size(), Eq(1));
+
   // Text is encoded in URL, and only the first results are listed
   const std::string search = "https://www.youtube.com/results?search_query=";
-  EXPECT_THAT(GetCalls(), ElementsAre(HasSubstr("--playlist-end 8 -- " + search +
-                                                "sigur%20r%C3%B3s&sp=EgIQAg%3D%3D"),
-                                      HasSubstr("--playlist-end 15 -- " + search +
-                                                "sigur%20r%C3%B3s%20album&sp=EgIQAw%3D%3D")));
+  EXPECT_THAT(
+      GetCalls(),
+      ElementsAre(
+          HasSubstr("--playlist-end 8 -- " + search + "sigur%20r%C3%B3s&sp=EgIQAg%3D%3D"),
+          HasSubstr("--playlist-end 15 -- " + search + "sigur%20r%C3%B3s%20album&sp=EgIQAw%3D%3D"),
+          HasSubstr("--playlist-end 15 -- " + search + "dream%20pop&sp=EgIQAw%3D%3D")));
 }
 
 /* ********************************************************************************************** */

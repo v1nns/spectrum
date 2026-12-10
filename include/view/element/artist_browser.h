@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,14 +35,25 @@ namespace interface {
  * being edited (a single is added as a song, without listing its tracks). Each
  * song is found on YouTube only when added (whole releases from the official channel of artist,
  * when it has the same release). Artists unknown by MusicBrainz may still be searched on YouTube:
- * channels found (with their releases) or playlists found. Everything is fetched in another
- * thread, only when needed (each step takes about a second)
+ * channels found (with their releases) or playlists found. Any text (e.g. a music genre) may
+ * also be mixed: songs from the top playlists found on YouTube are added, a few at a time.
+ * Everything is fetched in another thread, only when needed (each step takes about a second)
  */
 class ArtistBrowser : public Element {
   static constexpr int kPadding = 1;  //!< Columns left empty on each side of content
 
   //! Minimum lines to show hints for keys (otherwise, they would take most of the space)
   static constexpr int kMinLinesForHints = 16;
+
+  //! Playlists fetched at a time to mix their songs
+  static constexpr int kMixPlaylists = 5;
+
+  //! Songs added at a time from mix
+  static constexpr int kMixSongs = 50;
+
+  //! Longest song from playlists that is mixed (in seconds), as longer videos are usually whole
+  //! albums or mixes
+  static constexpr uint32_t kMixMaxDuration = 15 * 60;
 
  public:
   //! Callback to search artists on MusicBrainz (cancel flag is set to stop search)
@@ -86,6 +98,7 @@ class ArtistBrowser : public Element {
     YoutubeReleasesCallback fetch_channel_releases;  //!< List releases from channel on YouTube
     YoutubeReleasesCallback search_playlists;        //!< Search playlists on YouTube
     TracksCallback fetch_playlist;                   //!< List songs from playlist on YouTube
+    YoutubeReleasesCallback search_mix;              //!< Search playlists to mix on YouTube
   };
 
   //! Functions to change the playlist being edited (owned by someone else)
@@ -196,6 +209,16 @@ class ArtistBrowser : public Element {
   //! Number of groups of releases
   static constexpr std::size_t kGroups = static_cast<std::size_t>(Group::Other) + 1;
 
+  //! Songs mixed from playlists found on YouTube (the next ones are added each time it is opened)
+  struct Mix {
+    std::vector<model::YoutubeRelease> playlists;  //!< Playlists found
+    std::size_t fetched = 0;                       //!< Playlists whose songs are already mixed
+    std::vector<model::Song> songs;  //!< Songs mixed, taking turns between playlists (no repeats)
+    std::set<std::string> keys;      //!< Keys from songs mixed, to skip repeated ones
+    std::size_t next = 0;            //!< Next song to add
+    int added = 0;                   //!< Songs added to playlist
+  };
+
   //! Release (or playlist) and its tracks, once they are fetched
   struct Release {
     std::string id;        //!< Release identifier on MusicBrainz, or playlist identifier on YouTube
@@ -240,6 +263,15 @@ class ArtistBrowser : public Element {
 
   //! Show releases from channel on YouTube, or playlists found on YouTube (without a channel)
   void OpenYoutubeReleases(std::optional<int> channel);
+
+  //! Add the next songs from mix, fetching more playlists first when there are not enough songs
+  void AddFromMix();
+
+  //! Add the next songs from mix that are not in playlist yet
+  void TakeFromMix();
+
+  //! Check if every song from mix was already added (or skipped, as it was in playlist)
+  bool IsMixOver() const;
 
   //! Add release or track to playlist (or remove it, when it is already there)
   void Toggle(const Row& row);
@@ -298,6 +330,9 @@ class ArtistBrowser : public Element {
 
   //! Releases from official channel of artist on YouTube (nothing while they are being fetched)
   std::optional<std::vector<model::YoutubeRelease>> official_;
+
+  std::optional<Mix> mix_;  //!< Songs mixed from playlists found (once it is opened)
+  bool mixing_ = false;     //!< Playlists are being fetched to mix their songs
 
   std::optional<std::string> status_;  //!< What is being fetched (shown next to a spinner)
   std::optional<int> loading_;         //!< Release whose tracks are being fetched (or found)
