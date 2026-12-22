@@ -42,6 +42,7 @@ struct Palette {
   Color overlay;  //!< Borders without focus, empty part from bars and disabled elements
   Color muted;    //!< Hints, placeholders and anything else that should not stand out
   Color subtext;  //!< Secondary text
+  Color faint;    //!< Details next to text (weaker than secondary text, but still readable)
   Color text;     //!< Main text
 
   Color accent;      //!< Focused and main elements
@@ -100,12 +101,17 @@ struct ColorScheme {
 
 //! Create palette from a color scheme
 Palette MakePalette(const ColorScheme& s) {
+  //! How much of muted color goes into faint color (mixed with secondary text), so it stands out
+  //! less than secondary text but keeps a contrast of at least 3:1 on dialogs from every scheme
+  static constexpr float kFaintRatio = 0.35F;
+
   return Palette{
       .base = s.base,
       .surface = s.surface,
       .overlay = s.overlay,
       .muted = s.muted,
       .subtext = s.subtext,
+      .faint = Mix(s.subtext, s.muted, kFaintRatio),
       .text = s.text,
       .accent = s.accent,
       .accent_alt = s.accent_alt,
@@ -136,6 +142,7 @@ Palette MakeTerminalPalette() {
       .overlay = Color::GrayDark,
       .muted = Color::GrayDark,
       .subtext = Color::GrayLight,
+      .faint = Color::GrayDark,
       .text = Color::White,
       .accent = Color::Blue,
       .accent_alt = Color::Cyan,
@@ -290,6 +297,8 @@ Theme MakeTheme(const Palette& p) {
       .menu_file_playing = p.accent,
       .menu_song = p.text,
       .menu_tag = p.special,
+      .menu_detail = p.faint,
+      .menu_action = p.accent,
       .button =
           ButtonStates{
               .normal = State{.foreground = p.base, .background = p.accent, .border = p.muted},

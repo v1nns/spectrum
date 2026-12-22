@@ -31,8 +31,10 @@ class YoutubeMenu : public BaseMenu<YoutubeMenu> {
   struct Style {
     ftxui::Decorator mark;
     ftxui::Decorator missing;
+    ftxui::Decorator arrow;
     ftxui::Decorator detail;
-    ftxui::Decorator fallback;
+    ftxui::Decorator action;
+    ftxui::Decorator separator;
     MenuEntryOption entry;
   };
 
@@ -54,6 +56,7 @@ class YoutubeMenu : public BaseMenu<YoutubeMenu> {
       Channel,          //!< Channel found for artist on YouTube
       SearchChannels,   //!< Search channels on YouTube instead of artists on MusicBrainz
       SearchPlaylists,  //!< Search playlists on YouTube instead
+      Mix,              //!< Add songs mixed from playlists found on YouTube (e.g. for a genre)
       Group,            //!< Group of releases (e.g. albums), which may be expanded to show them
       Release,          //!< Release (or playlist), which may be expanded to show its tracks
       Track,            //!< Track from release

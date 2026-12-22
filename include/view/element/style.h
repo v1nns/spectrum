@@ -224,7 +224,9 @@ struct Theme {
     Color menu_file;
     Color menu_file_playing;
     Color menu_song;
-    Color menu_tag;  //!< Tag before song (e.g. streamed from URL)
+    Color menu_tag;     //!< Tag before song (e.g. streamed from URL)
+    Color menu_detail;  //!< Details after entry (e.g. year or duration)
+    Color menu_action;  //!< Entry that does something instead of listing a result (e.g. search)
 
     //! Main button (e.g. save)
     ButtonStates button;
