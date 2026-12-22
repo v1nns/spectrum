@@ -835,6 +835,16 @@ UrlInput::Result PlaylistDialog::SubmitUrl(const std::string& text) {
   }
 
   if (!util::IsYoutubePlaylistUrl(url)) {
+    // Channel is not a song, so let user pick from its videos, releases and playlists
+    if (auto channel = util::GetYoutubeChannel(url); channel.has_value()) {
+      if (!search_cbs_.fetch_channel_releases) return {Status::Rejected, "Cannot open channel"};
+      if (!IsStreamAvailable()) return {Status::Rejected, "yt-dlp not found"};
+
+      browser_->OpenChannel(*channel);
+      ShowBrowser(true);
+      return {Status::Pending, "Opening channel"};
+    }
+
     auto error = AddUrl(url);
     return error ? UrlInput::Result{Status::Rejected, *error}
                  : UrlInput::Result{Status::Accepted, ""};

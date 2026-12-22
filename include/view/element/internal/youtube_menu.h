@@ -60,11 +60,12 @@ class YoutubeMenu : public BaseMenu<YoutubeMenu> {
       Group,            //!< Group of releases (e.g. albums), which may be expanded to show them
       Release,          //!< Release (or playlist), which may be expanded to show its tracks
       Track,            //!< Track from release
+      More,             //!< List more tracks from release (which is only partially listed)
     };
 
     Kind kind;           //!< Entry type
     int index = 0;       //!< Index of artist, channel, group or release
-    int track = 0;       //!< Index of track inside release (only for tracks)
+    int track = 0;       //!< Index of track inside release (or of the first one to list)
     std::string text;    //!< Main text (cut with an ellipsis when there is not enough space)
     std::string detail;  //!< Text aligned to the right (e.g. track duration)
     int depth = 0;       //!< Indentation level (e.g. release inside a group)

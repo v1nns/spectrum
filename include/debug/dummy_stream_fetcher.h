@@ -109,6 +109,25 @@ class DummyStreamFetcher : public web::StreamFetcher {
   }
 
   /**
+   * @brief Extract playlists created by the given channel
+   * @return Always an error, as there is nothing to extract
+   */
+  static error::Code ExtractChannelPlaylists(const std::string&,
+                                             std::vector<model::YoutubeRelease>&,
+                                             const std::atomic<bool>* = nullptr) {
+    return error::kStreamFetchFailed;
+  }
+
+  /**
+   * @brief Extract videos uploaded by the given channel
+   * @return Always an error, as there is nothing to extract
+   */
+  static error::Code ExtractChannelVideos(const std::string&, std::vector<model::Song>&, int, int,
+                                          const std::atomic<bool>* = nullptr) {
+    return error::kStreamFetchFailed;
+  }
+
+  /**
    * @brief Search playlists from the given artist
    * @return Always an error, as there is nothing to search
    */

@@ -62,7 +62,7 @@ ftxui::Element YoutubeMenu::RenderImpl() {
                                          : (is_focused ? type.focused : type.normal);
 
     const bool action = IsAction(entry.kind);
-    if (action && !is_selected && !is_focused) style = style_.action;
+    if ((action || entry.kind == Kind::More) && !is_selected && !is_focused) style = style_.action;
 
     // Group and release have an arrow telling whether they are expanded (except a release that is
     // never expanded), and what they contain is indented below them
@@ -71,7 +71,8 @@ ftxui::Element YoutubeMenu::RenderImpl() {
 
     if (arrow) {
       lead += state.expanded ? "▾ " : "▸ ";
-    } else if (entry.kind == Kind::Release || entry.kind == Kind::Track) {
+    } else if (entry.kind == Kind::Release || entry.kind == Kind::Track ||
+               entry.kind == Kind::More) {
       lead += std::string(kArrowColumns, ' ');
     }
 

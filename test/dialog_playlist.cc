@@ -1885,7 +1885,7 @@ TEST_F(PlaylistDialogTest, SearchYoutubeWhenArtistIsNotFound) {
           [](const std::string& channel_id, std::vector<model::YoutubeRelease>& releases,
              const std::atomic<bool>*) {
             releases.clear();
-            return channel_id == "UCfail" ? error::kStreamBlocked : error::kSuccess;
+            return channel_id == "UCfail" ? error::kStreamBlocked : error::kStreamFetchFailed;
           },
       .search_playlists =
           [](const std::string& query, std::vector<model::YoutubeRelease>& playlists,
@@ -1931,9 +1931,10 @@ TEST_F(PlaylistDialogTest, SearchYoutubeWhenArtistIsNotFound) {
   rendered = RenderUntil("Cartola Oficial");
   EXPECT_THAT(rendered, HasSubstr("Channels for \"cartola\""));
 
-  // Channel without releases (or that cannot be fetched) keeps channels listed, to pick another
+  // Channel that cannot be fetched keeps channels listed, to pick another
   dialog->OnEvent(ftxui::Event::Return);
-  rendered = RenderUntil("✗ No albums on this channel");
+  rendered = RenderUntil("✗ Cannot load channel");
+  EXPECT_THAT(rendered, HasSubstr("✗ Cannot load channel"));
   EXPECT_THAT(rendered, HasSubstr("Channels for \"cartola\""));
 
   dialog->OnEvent(ftxui::Event::Character('j'));
@@ -1967,6 +1968,164 @@ TEST_F(PlaylistDialogTest, SearchYoutubeWhenArtistIsNotFound) {
   EXPECT_THAT(rendered, HasSubstr("URL or artist name:"));
   EXPECT_THAT(rendered, HasSubstr("  cartola"));
   EXPECT_TRUE(dialog->IsVisible());
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(PlaylistDialogTest, OpenChannelFromUrl) {
+  std::atomic<bool> hang = false;
+  std::atomic<bool> canceled = false;
+  std::atomic<error::Code> releases_result = error::kStreamBlocked;
+  std::atomic<error::Code> playlists_result = error::kStreamBlocked;
+  std::vector<int> skips;  // Videos skipped on each request
+
+  interface::ArtistBrowser::FetchCallbacks search_cbs{
+      .search_artists =
+          [](const std::string&, std::vector<model::Artist>&, const std::atomic<bool>*) {
+            ADD_FAILURE() << "Channel must not be searched as an artist";
+            return error::kUnknownError;
+          },
+      .fetch_channel_releases =
+          [&](const std::string& channel, std::vector<model::YoutubeRelease>& releases,
+              const std::atomic<bool>* cancel) {
+            EXPECT_THAT(channel, StrEq("@daftpunk"));
+            while (hang && !*cancel) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            canceled = cancel->load();
+
+            if (releases_result != error::kSuccess) return releases_result.load();
+            releases = {model::YoutubeRelease{
+                .id = "OLAK1", .title = "Discovery", .uploader = "Daft Punk"}};
+            return error::kSuccess;
+          },
+      .fetch_channel_playlists =
+          [&](const std::string& channel, std::vector<model::YoutubeRelease>& playlists,
+              const std::atomic<bool>*) {
+            EXPECT_THAT(channel, StrEq("@daftpunk"));
+            if (playlists_result != error::kSuccess) return playlists_result.load();
+            playlists = {
+                model::YoutubeRelease{.id = "PL1", .title = "Remixes", .uploader = "Daft Punk"}};
+            return error::kSuccess;
+          },
+      .fetch_channel_videos =
+          [&](const std::string& channel, std::vector<model::Song>& videos, int skip,
+              int max_videos, const std::atomic<bool>*) {
+            EXPECT_THAT(channel, StrEq("@daftpunk"));
+            skips.push_back(skip);
+
+            // Only the first page is full
+            for (int i = skip; i < (skip == 0 ? max_videos : skip + 2); ++i) {
+              videos.push_back(StreamSong("Video " + std::to_string(i + 1),
+                                          "video" + std::to_string(100000 + i), 60));
+            }
+
+            if (skip == 0) {
+              videos.at(0).artist = "Daft Punk";
+              videos.at(1).artist = "Justice";
+            }
+            return error::kSuccess;
+          },
+  };
+
+  auto fetch_playlist = [](const std::string& url, std::vector<model::Song>& songs,
+                           const std::atomic<bool>*, int) {
+    EXPECT_THAT(url, StrEq("https://www.youtube.com/playlist?list=PL1"));
+    songs = {StreamSong("One More Time", "aaaaaaaaaaa", 320)};
+    return error::kSuccess;
+  };
+
+  dialog = std::make_unique<interface::PlaylistDialog>(
+      dispatcher, contains_audio_cb.AsStdFunction(), LISTDIR_PATH, nullptr, fetch_playlist,
+      search_cbs);
+
+  EXPECT_CALL(*dispatcher, SendEvent(_)).Times(::testing::AnyNumber());
+
+  model::PlaylistOperation operation{.action = model::PlaylistOperation::Operation::Create};
+  GetPlaylistDialog()->Open(operation);
+
+  dialog->OnEvent(ftxui::Event::F2);
+  utils::QueueCharacterEvents(*dialog, "https://www.youtube.com/@daftpunk/videos");
+  dialog->OnEvent(ftxui::Event::Return);
+
+  // Channel that cannot be fetched is kept, to try again
+  std::string rendered = RenderUntil("✗ Refused by YouTube");
+  EXPECT_THAT(rendered, HasSubstr("✗ Refused by YouTube"));
+  EXPECT_THAT(rendered, HasSubstr("▶ @daftpunk"));
+  EXPECT_THAT(rendered, Not(HasSubstr("[yt]")));
+
+  // Channel without releases still shows everything else (and its name, known only now)
+  playlists_result = error::kSuccess;
+  dialog->OnEvent(ftxui::Event::Return);
+
+  rendered = RenderUntil("Playlists (1)");
+  EXPECT_THAT(rendered, HasSubstr("│ Daft Punk "));
+  EXPECT_THAT(rendered, HasSubstr("▶ ▸ [ ] All videos"));
+  EXPECT_THAT(rendered, HasSubstr("  ▾ Playlists (1)"));
+  EXPECT_THAT(rendered, HasSubstr("    ▸ [ ] Remixes"));
+  EXPECT_THAT(rendered, Not(HasSubstr("Releases")));
+  EXPECT_THAT(rendered, HasSubstr("✗ Refused by YouTube"));
+
+  // There is no search to go back to, so it goes straight to input
+  dialog->OnEvent(ftxui::Event::Escape);
+  EXPECT_THAT(Render(), HasSubstr("URL or artist name:"));
+
+  // Releases are listed before playlists, both of them in a group that may be closed
+  releases_result = error::kSuccess;
+  dialog->OnEvent(ftxui::Event::Return);
+  rendered = RenderUntil("Releases (1)");
+  EXPECT_THAT(rendered, HasSubstr("    ▸ [ ] Discovery"));
+  EXPECT_THAT(rendered, Not(HasSubstr("✗")));
+  EXPECT_LT(rendered.find("Discovery"), rendered.find("Playlists (1)"));
+
+  dialog->OnEvent(ftxui::Event::Character('j'));
+  dialog->OnEvent(ftxui::Event::Character('j'));
+  dialog->OnEvent(ftxui::Event::Character('h'));
+  rendered = Render();
+  EXPECT_THAT(rendered, HasSubstr("▶ ▸ Releases (1)"));
+  EXPECT_THAT(rendered, Not(HasSubstr("Discovery")));
+
+  // Add songs from playlist
+  dialog->OnEvent(ftxui::Event::Character('j'));
+  dialog->OnEvent(ftxui::Event::Character('j'));
+  dialog->OnEvent(ftxui::Event::Character(' '));
+  rendered = RenderUntil("[x] Remixes");
+  EXPECT_THAT(rendered, HasSubstr("[x] Remixes"));
+  EXPECT_THAT(rendered, HasSubstr("[yt] One More Time"));
+
+  // Only the first videos are listed
+  for (int i = 0; i < 3; ++i) dialog->OnEvent(ftxui::Event::Character('k'));
+  dialog->OnEvent(ftxui::Event::Return);
+  rendered = RenderUntil("100+");
+  EXPECT_THAT(rendered, HasSubstr("▶ ▾ [ ] All videos"));
+  EXPECT_THAT(rendered, HasSubstr("100+"));
+
+  // Artist is only shown when it is not the channel itself
+  EXPECT_THAT(rendered, HasSubstr("[ ] Video 1 "));
+  EXPECT_THAT(rendered, HasSubstr("[ ] Justice - Vi…"));
+
+  // Load the next ones, selecting the first of them, until there is nothing else to list
+  for (int i = 0; i < 101; ++i) dialog->OnEvent(ftxui::Event::Character('j'));
+  EXPECT_THAT(Render(), ContainsRegex("▶ +Load more"));
+
+  dialog->OnEvent(ftxui::Event::Return);
+  rendered = RenderUntil("Video 102");
+  EXPECT_THAT(rendered, HasSubstr("▶     [ ] Video 101 "));
+  EXPECT_THAT(rendered, Not(HasSubstr("Load more")));
+  EXPECT_THAT(skips, ElementsAre(0, 100));
+
+  dialog->OnEvent(ftxui::Event::Character(' '));
+  rendered = Render();
+  EXPECT_THAT(rendered, HasSubstr("▶     [x] Video 101"));
+  EXPECT_THAT(rendered, HasSubstr("[yt] Video 101"));
+
+  // Leaving before channel is listed cancels it
+  dialog->OnEvent(ftxui::Event::Escape);
+  hang = true;
+  dialog->OnEvent(ftxui::Event::Return);
+  EXPECT_THAT(RenderUntil("Loading channel"), HasSubstr("Loading channel"));
+
+  dialog->OnEvent(ftxui::Event::Escape);
+  EXPECT_THAT(Render(), HasSubstr("URL or artist name:"));
+  EXPECT_TRUE(canceled);
 }
 
 /* ********************************************************************************************** */

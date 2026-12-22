@@ -35,9 +35,10 @@ namespace interface {
  * being edited (a single is added as a song, without listing its tracks). Each
  * song is found on YouTube only when added (whole releases from the official channel of artist,
  * when it has the same release). Artists unknown by MusicBrainz may still be searched on YouTube:
- * channels found (with their releases) or playlists found. Any text (e.g. a music genre) may
- * also be mixed: songs from the top playlists found on YouTube are added, a few at a time.
- * Everything is fetched in another thread, only when needed (each step takes about a second)
+ * channels found (with their videos, releases and playlists) or playlists found. Any text (e.g. a
+ * music genre) may also be mixed: songs from the top playlists found on YouTube are added, a few at
+ * a time. Everything is fetched in another thread, only when needed (each step takes about a
+ * second)
  */
 class ArtistBrowser : public Element {
   static constexpr int kPadding = 1;  //!< Columns left empty on each side of content
@@ -54,6 +55,9 @@ class ArtistBrowser : public Element {
   //! Longest song from playlists that is mixed (in seconds), as longer videos are usually whole
   //! albums or mixes
   static constexpr uint32_t kMixMaxDuration = 15 * 60;
+
+  //! Videos from channel listed at a time (as it may have thousands of them)
+  static constexpr int kChannelVideos = 100;
 
  public:
   //! Callback to search artists on MusicBrainz (cancel flag is set to stop search)
@@ -76,8 +80,8 @@ class ArtistBrowser : public Element {
       std::function<error::Code(const std::string& query, std::vector<model::YoutubeChannel>&,
                                 const std::atomic<bool>* cancel)>;
 
-  //! Callback to list releases from channel, or to search playlists from artist, on YouTube
-  //! (cancel flag is set to stop it)
+  //! Callback to list releases or playlists from channel, or to search playlists from artist, on
+  //! YouTube (cancel flag is set to stop it)
   using YoutubeReleasesCallback =
       std::function<error::Code(const std::string& channel_id_or_query,
                                 std::vector<model::YoutubeRelease>&, const std::atomic<bool>*)>;
@@ -86,6 +90,11 @@ class ArtistBrowser : public Element {
   //! YouTube (cancel flag is set to stop it)
   using TracksCallback = std::function<error::Code(
       const std::string& id_or_url, std::vector<model::Song>& songs, const std::atomic<bool>*)>;
+
+  //! Callback to list videos from channel, a few at a time (cancel flag is set to stop it)
+  using VideosCallback =
+      std::function<error::Code(const std::string& channel_id, std::vector<model::Song>& videos,
+                                int skip, int max_videos, const std::atomic<bool>* cancel)>;
 
   //! Functions to fetch everything from MusicBrainz and YouTube
   struct FetchCallbacks {
@@ -99,6 +108,9 @@ class ArtistBrowser : public Element {
     YoutubeReleasesCallback search_playlists;        //!< Search playlists on YouTube
     TracksCallback fetch_playlist;                   //!< List songs from playlist on YouTube
     YoutubeReleasesCallback search_mix;              //!< Search playlists to mix on YouTube
+
+    YoutubeReleasesCallback fetch_channel_playlists;  //!< List playlists from channel on YouTube
+    VideosCallback fetch_channel_videos;              //!< List videos from channel on YouTube
   };
 
   //! Functions to change the playlist being edited (owned by someone else)
@@ -153,6 +165,13 @@ class ArtistBrowser : public Element {
   void Search(const std::string& query);
 
   /**
+   * @brief Start listing everything from the given YouTube channel, without searching any artist
+   * (forgetting anything from before)
+   * @param channel Channel identifier, handle or custom path (see util::GetYoutubeChannel)
+   */
+  void OpenChannel(const std::string& channel);
+
+  /**
    * @brief Apply results from what was being fetched, if it has finished (must be called on every
    * event, as UI is asked to refresh when it finishes)
    */
@@ -198,16 +217,19 @@ class ArtistBrowser : public Element {
     Playlists,  //!< Playlists found on YouTube
   };
 
-  //! Group of releases from artist on MusicBrainz, listed in this order
+  //! Group of releases from artist on MusicBrainz or from channel on YouTube, listed in this order
   enum class Group : std::uint8_t {
-    Album,   //!< Albums
-    EP,      //!< EPs
-    Single,  //!< Singles (each one added as a song, without listing its tracks)
-    Other,   //!< Any other type, only shown when all types are (e.g. live or compilation)
+    Album,            //!< Albums
+    EP,               //!< EPs
+    Single,           //!< Singles (each one added as a song, without listing its tracks)
+    Other,            //!< Any other type, only shown when all types are (e.g. live or compilation)
+    Videos,           //!< Every video from channel (a single entry, shown without a group)
+    ChannelRelease,   //!< Releases from channel
+    ChannelPlaylist,  //!< Playlists created by channel
   };
 
   //! Number of groups of releases
-  static constexpr std::size_t kGroups = static_cast<std::size_t>(Group::Other) + 1;
+  static constexpr std::size_t kGroups = static_cast<std::size_t>(Group::ChannelPlaylist) + 1;
 
   //! Songs mixed from playlists found on YouTube (the next ones are added each time it is opened)
   struct Mix {
@@ -226,12 +248,13 @@ class ArtistBrowser : public Element {
     std::string date;      //!< First release date (only from MusicBrainz)
     std::string type;      //!< Release type shown before its year (only for other types)
     std::string uploader;  //!< Who created playlist (only for playlists found)
-    Group group = Group::Album;  //!< Group of release (only from MusicBrainz)
+    Group group = Group::Album;  //!< Group of release (except for playlists found)
 
     std::optional<std::vector<model::Song>> tracks;  //!< Tracks (fetched when release is opened)
     std::vector<bool> missing;      //!< Track was not found on YouTube (only for artist releases)
     bool official_checked = false;  //!< Release was already searched on artist channel
     bool expanded = false;          //!< Tracks are shown below release
+    bool more = false;              //!< There are more tracks to list (only for channel videos)
   };
 
   //! Open entry: artist or channel shows its releases, group shows its releases and release shows
@@ -255,14 +278,20 @@ class ArtistBrowser : public Element {
     return show_all_ || release.group != Group::Other;
   }
 
+  //! Check if a channel was opened directly (by its URL), so there is no search to go back to
+  bool IsSingleChannel() const { return query_.empty() && !channels_.empty(); }
+
   //! Show releases from artist on MusicBrainz (and find artist channel on YouTube meanwhile)
   void OpenArtist(int index);
 
   //! Show channels found on YouTube
   void OpenChannels();
 
-  //! Show releases from channel on YouTube, or playlists found on YouTube (without a channel)
-  void OpenYoutubeReleases(std::optional<int> channel);
+  //! Show videos, releases and playlists from channel on YouTube
+  void OpenChannelContent(int index);
+
+  //! Show playlists found on YouTube
+  void OpenPlaylists();
 
   //! Add the next songs from mix, fetching more playlists first when there are not enough songs
   void AddFromMix();
@@ -282,7 +311,8 @@ class ArtistBrowser : public Element {
   //! Go back one step (stopping what is being fetched, if anything)
   void Back();
 
-  //! Fetch tracks from release, then expand it (or add all of them to playlist)
+  //! Fetch tracks from release (or the next ones, when it is only partially listed), then expand it
+  //! (or add all of them to playlist)
   void LoadTracks(int index, bool add);
 
   /**
@@ -317,7 +347,7 @@ class ArtistBrowser : public Element {
 
   Level level_ = Level::Artists;                 //!< What is listed
   Source source_ = Source::Artist;               //!< Where releases come from
-  std::string query_;                            //!< Artist searched
+  std::string query_;                            //!< Artist searched (empty for channel from URL)
   bool searched_ = false;                        //!< Search has finished (even if nothing found)
   std::vector<model::Artist> artists_;           //!< Artists found on MusicBrainz
   std::vector<model::YoutubeChannel> channels_;  //!< Channels found on YouTube
@@ -325,7 +355,7 @@ class ArtistBrowser : public Element {
   std::vector<Release> releases_;  //!< Releases from artist or channel (or playlists found)
   bool show_all_ = false;          //!< Show every release type (e.g. live or compilation)
 
-  //! Groups showing their releases (only for releases from artist on MusicBrainz)
+  //! Groups showing their releases (except for playlists found, which are not grouped)
   std::array<bool, kGroups> groups_expanded_{};
 
   //! Releases from official channel of artist on YouTube (nothing while they are being fetched)

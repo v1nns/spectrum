@@ -123,12 +123,16 @@ void Terminal::Init(const std::string& initial_path,
   search_cbs.match_songs = driver::YtDlpWrapper::MatchSongs;
   search_cbs.search_channels = driver::YtDlpWrapper::SearchArtists;
   search_cbs.fetch_channel_releases = driver::YtDlpWrapper::ExtractReleases;
+  search_cbs.fetch_channel_playlists = driver::YtDlpWrapper::ExtractChannelPlaylists;
+  search_cbs.fetch_channel_videos = driver::YtDlpWrapper::ExtractChannelVideos;
   search_cbs.search_playlists = driver::YtDlpWrapper::SearchPlaylists;
   search_cbs.search_mix = driver::YtDlpWrapper::SearchMixPlaylists;
 #else
   search_cbs.match_songs = driver::DummyStreamFetcher::MatchSongs;
   search_cbs.search_channels = driver::DummyStreamFetcher::SearchArtists;
   search_cbs.fetch_channel_releases = driver::DummyStreamFetcher::ExtractReleases;
+  search_cbs.fetch_channel_playlists = driver::DummyStreamFetcher::ExtractChannelPlaylists;
+  search_cbs.fetch_channel_videos = driver::DummyStreamFetcher::ExtractChannelVideos;
   search_cbs.search_playlists = driver::DummyStreamFetcher::SearchPlaylists;
   search_cbs.search_mix = driver::DummyStreamFetcher::SearchMixPlaylists;
 #endif

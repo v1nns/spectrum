@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "util/formatter.h"
@@ -345,6 +346,19 @@ void ArtistBrowser::Search(const std::string& query) {
 
 /* ********************************************************************************************** */
 
+void ArtistBrowser::OpenChannel(const std::string& channel) {
+  Reset();
+
+  // Name is only known once its content is listed
+  channels_ = {model::YoutubeChannel{.id = channel, .name = channel}};
+  level_ = Level::Channels;
+
+  OpenChannelContent(0);
+  UpdateRows();
+}
+
+/* ********************************************************************************************** */
+
 void ArtistBrowser::Reset() {
   job_.Stop();
   official_job_.Stop();
@@ -398,7 +412,7 @@ bool ArtistBrowser::Open(const Row& row) {
 
     case Kind::SearchPlaylists:
       (level_ == Level::Artists ? artist_selected_ : channel_selected_) = row.index;
-      OpenYoutubeReleases(std::nullopt);
+      OpenPlaylists();
       return true;
 
     case Kind::Mix:
@@ -408,7 +422,7 @@ bool ArtistBrowser::Open(const Row& row) {
 
     case Kind::Channel:
       channel_selected_ = row.index;
-      OpenYoutubeReleases(row.index);
+      OpenChannelContent(row.index);
       return true;
 
     case Kind::Group: {
@@ -434,6 +448,10 @@ bool ArtistBrowser::Open(const Row& row) {
       return true;
     }
 
+    case Kind::More:
+      LoadTracks(row.index, false);
+      return true;
+
     case Kind::Track:
       break;
   }
@@ -454,13 +472,14 @@ void ArtistBrowser::Close(const Row& row) {
 
       if (release.expanded) {
         release.expanded = false;
-      } else if (source_ == Source::Artist) {
+      } else if (source_ != Source::Playlists) {
         groups_expanded_.at(static_cast<std::size_t>(release.group)) = false;
       }
       break;
     }
 
     case Row::Kind::Track:
+    case Row::Kind::More:
       releases_.at(row.index).expanded = false;
       break;
 
@@ -596,50 +615,110 @@ void ArtistBrowser::OpenChannels() {
 
 /* ********************************************************************************************** */
 
-void ArtistBrowser::OpenYoutubeReleases(std::optional<int> channel) {
-  const std::string source = channel ? channels_.at(*channel).id : query_;
-  auto fetch = channel ? fetch_.fetch_channel_releases : fetch_.search_playlists;
+void ArtistBrowser::OpenChannelContent(int index) {
+  const std::string id = channels_.at(index).id;
+  LOG("Open channel=", std::quoted(id));
 
-  LOG("Open releases from=", std::quoted(source), " channel=", channel.has_value());
+  StartJob("Loading channel", [this, fetch = fetch_, id, index](const std::atomic<bool>* cancel) {
+    auto list = [&id, cancel](const YoutubeReleasesCallback& callback, auto& entries) {
+      return callback ? callback(id, entries, cancel) : error::kStreamFetchFailed;
+    };
 
-  StartJob(
-      channel ? "Loading albums" : "Searching playlists",
-      [this, fetch, source, channel](const std::atomic<bool>* cancel) -> BackgroundJob::Result {
-        std::vector<model::YoutubeRelease> releases;
-        error::Code code = fetch ? fetch(source, releases, cancel) : error::kStreamFetchFailed;
+    std::vector<model::YoutubeRelease> releases;
+    std::vector<model::YoutubeRelease> playlists;
+    error::Code playlists_code = error::kSuccess;
 
-        return [this, code, channel, releases = std::move(releases)] {
-          status_.reset();
+    // Fetch both at the same time, as each one takes about a second
+    std::thread worker([&] { playlists_code = list(fetch.fetch_channel_playlists, playlists); });
+    const error::Code releases_code = list(fetch.fetch_channel_releases, releases);
+    worker.join();
 
-          if (code != error::kSuccess) {
-            error_ =
-                GetFailureReason(code, channel ? "Cannot load albums" : "Cannot search playlists");
-            return;
-          }
+    return [this, index, releases_code, playlists_code, releases = std::move(releases),
+            playlists = std::move(playlists)] {
+      status_.reset();
 
-          // Stay where it was, so user can pick something else
-          if (releases.empty()) {
-            error_ = channel ? "No albums on this channel" : "No playlists found";
-            return;
-          }
+      // Stay where it was, so user can try again or pick something else
+      if (releases_code != error::kSuccess && playlists_code != error::kSuccess) {
+        error_ = GetFailureReason(releases_code, "Cannot load channel");
+        return;
+      }
 
-          level_ = Level::Releases;
-          source_ = channel ? Source::Channel : Source::Playlists;
-          owner_ = channel;
-          releases_.clear();
+      // Show what was found, even when something else could not be fetched
+      if (releases_code != error::kSuccess) {
+        error_ = GetFailureReason(releases_code, "Cannot load albums");
+      } else if (playlists_code != error::kSuccess) {
+        error_ = GetFailureReason(playlists_code, "Cannot load playlists");
+      }
 
-          for (const auto& release : releases) {
-            releases_.push_back(Release{
-                .id = release.id,
-                .title = release.title,
-                .uploader = channel ? "" : release.uploader,
-            });
-          }
+      level_ = Level::Releases;
+      source_ = Source::Channel;
+      owner_ = index;
+      releases_ = {Release{.title = "All videos", .group = Group::Videos}};
+      groups_expanded_.fill(true);
 
-          UpdateRows();
-          menu_->ResetState();
-        };
-      });
+      auto add = [this, index](const auto& entries, Group group) {
+        for (const auto& entry : entries) {
+          releases_.push_back(Release{.id = entry.id, .title = entry.title, .group = group});
+        }
+
+        // Channel from URL has no name until now
+        if (IsSingleChannel() && !entries.empty() && !entries.front().uploader.empty()) {
+          channels_.at(index).name = entries.front().uploader;
+        }
+      };
+
+      add(releases, Group::ChannelRelease);
+      add(playlists, Group::ChannelPlaylist);
+
+      UpdateRows();
+      menu_->ResetState();
+    };
+  });
+}
+
+/* ********************************************************************************************** */
+
+void ArtistBrowser::OpenPlaylists() {
+  LOG("Search playlists on YouTube for artist=", std::quoted(query_));
+
+  StartJob("Searching playlists",
+           [this, search = fetch_.search_playlists,
+            query = query_](const std::atomic<bool>* cancel) -> BackgroundJob::Result {
+             std::vector<model::YoutubeRelease> playlists;
+             error::Code code =
+                 search ? search(query, playlists, cancel) : error::kStreamFetchFailed;
+
+             return [this, code, playlists = std::move(playlists)] {
+               status_.reset();
+
+               if (code != error::kSuccess) {
+                 error_ = GetFailureReason(code, "Cannot search playlists");
+                 return;
+               }
+
+               // Stay where it was, so user can pick something else
+               if (playlists.empty()) {
+                 error_ = "No playlists found";
+                 return;
+               }
+
+               level_ = Level::Releases;
+               source_ = Source::Playlists;
+               owner_.reset();
+               releases_.clear();
+
+               for (const auto& playlist : playlists) {
+                 releases_.push_back(Release{
+                     .id = playlist.id,
+                     .title = playlist.title,
+                     .uploader = playlist.uploader,
+                 });
+               }
+
+               UpdateRows();
+               menu_->ResetState();
+             };
+           });
 }
 
 /* ********************************************************************************************** */
@@ -970,14 +1049,22 @@ void ArtistBrowser::Back() {
     mixing_ = false;
     progress_total_ = 0;
 
-    // Search itself was stopped, so there is nothing to show
-    if (level_ == Level::Artists && !searched_) playlist_.back();
+    // Search itself (or listing the only channel) was stopped, so there is nothing to show
+    if ((level_ == Level::Artists && !searched_) ||
+        (level_ == Level::Channels && IsSingleChannel())) {
+      playlist_.back();
+    }
 
     UpdateRows();
     return;
   }
 
   error_.reset();
+
+  if (IsSingleChannel()) {
+    playlist_.back();
+    return;
+  }
 
   switch (level_) {
     case Level::Artists:
@@ -1020,28 +1107,53 @@ void ArtistBrowser::LoadTracks(int index, bool add) {
 
   const bool from_artist = source_ == Source::Artist;
   const auto& release = releases_.at(index);
+  const bool videos = release.group == Group::Videos;
 
   // Release from artist is listed by MusicBrainz, otherwise it is a playlist on YouTube
-  const std::string id = from_artist ? release.id : GetPlaylistUrl(release.id);
+  std::string id = from_artist ? release.id : GetPlaylistUrl(release.id);
   auto fetch = from_artist ? fetch_.fetch_tracks : fetch_.fetch_playlist;
   const std::string artist = from_artist ? artists_.at(*owner_).name : "";
 
-  LOG("Load tracks from release=", std::quoted(id), " add=", add);
+  // Videos from channel are not a playlist, and only the next ones are listed
+  const int skip = release.tracks.has_value() ? static_cast<int>(release.tracks->size()) : 0;
+
+  if (videos) {
+    id = channels_.at(*owner_).id;
+    fetch = nullptr;
+
+    if (fetch_.fetch_channel_videos) {
+      fetch = [list = fetch_.fetch_channel_videos, skip](const std::string& channel,
+                                                         std::vector<model::Song>& songs,
+                                                         const std::atomic<bool>* cancel) {
+        return list(channel, songs, skip, kChannelVideos, cancel);
+      };
+    }
+  }
+
+  LOG("Load tracks from release=", std::quoted(id), " add=", add, " skip=", skip);
 
   loading_ = index;
 
-  BackgroundJob::Task task = [this, fetch, id, index, add, artist, from_artist](
-                                 const std::atomic<bool>* cancel) -> BackgroundJob::Result {
+  BackgroundJob::Task task = [this, fetch, id, index, add, artist, from_artist, videos,
+                              skip](const std::atomic<bool>* cancel) -> BackgroundJob::Result {
     std::vector<model::Song> songs;
     error::Code code = fetch ? fetch(id, songs, cancel) : error::kStreamFetchFailed;
 
-    return [this, code, index, add, artist, from_artist, songs = std::move(songs)]() mutable {
+    return [this, code, index, add, artist, from_artist, videos, skip,
+            songs = std::move(songs)]() mutable {
       loading_.reset();
 
-      if (code != error::kSuccess || songs.empty()) {
-        const std::string fallback = from_artist ? "Cannot reach MusicBrainz" : "Cannot load album";
-        error_ =
-            code != error::kSuccess ? GetFailureReason(code, fallback) : "No songs in this album";
+      auto& release = releases_.at(index);
+
+      // Last videos from channel were already listed
+      const bool over = code == error::kSuccess && songs.empty() && skip > 0;
+
+      if (!over && (code != error::kSuccess || songs.empty())) {
+        const std::string fallback = from_artist ? "Cannot reach MusicBrainz"
+                                     : videos    ? "Cannot load videos"
+                                                 : "Cannot load album";
+        const std::string empty = videos ? "No videos on this channel" : "No songs in this album";
+        error_ = code != error::kSuccess ? GetFailureReason(code, fallback) : empty;
         return;
       }
 
@@ -1049,9 +1161,10 @@ void ArtistBrowser::LoadTracks(int index, bool add) {
         for (auto& song : songs) song.artist = artist;
       }
 
-      auto& release = releases_.at(index);
-      release.tracks = songs;
-      release.missing.assign(songs.size(), false);
+      if (!release.tracks.has_value()) release.tracks.emplace();
+      release.tracks->insert(release.tracks->end(), songs.begin(), songs.end());
+      release.missing.assign(release.tracks->size(), false);
+      release.more = videos && static_cast<int>(songs.size()) == kChannelVideos;
 
       if (add) {
         playlist_.add(songs);
@@ -1163,7 +1276,9 @@ void ArtistBrowser::UpdateRows() {
             break;
 
           case Source::Channel:
-            if (release.tracks.has_value()) detail = std::to_string(release.tracks->size());
+            if (release.tracks.has_value()) {
+              detail = std::to_string(release.tracks->size()) + (release.more ? "+" : "");
+            }
             break;
 
           case Source::Playlists:
@@ -1186,9 +1301,14 @@ void ArtistBrowser::UpdateRows() {
         for (int t = 0; t < static_cast<int>(release.tracks->size()); ++t) {
           const auto& song = release.tracks->at(t);
 
-          // Tracks from a release are all from the same artist (unlike any other playlist)
+          // Tracks from a release are all from the same artist (unlike any other playlist), and
+          // artist is also already known when it is the channel itself
+          const bool same_artist = source_ == Source::Artist ||
+                                   release.group == Group::ChannelRelease ||
+                                   (source_ == Source::Channel &&
+                                    util::same_title(song.artist, channels_.at(*owner_).name));
           const std::string title =
-              source_ != Source::Playlists && !song.title.empty() ? song.title : song.GetTitle();
+              same_artist && !song.title.empty() ? song.title : song.GetTitle();
 
           rows.push_back(Row{.kind = Kind::Track,
                              .index = i,
@@ -1197,16 +1317,24 @@ void ArtistBrowser::UpdateRows() {
                              .detail = FormatDuration(song.duration),
                              .depth = depth + 1});
         }
+
+        if (release.more) {
+          rows.push_back(Row{.kind = Kind::More,
+                             .index = i,
+                             .track = static_cast<int>(release.tracks->size()),
+                             .text = "Load more",
+                             .depth = depth + 1});
+        }
       };
 
-      if (source_ != Source::Artist) {
+      if (source_ == Source::Playlists) {
         for (int i = 0; i < static_cast<int>(releases_.size()); ++i) add_release(i, 0);
         break;
       }
 
-      // Releases from artist are grouped by type, in the same order as groups are declared
-      static constexpr std::array<std::string_view, kGroups> kGroupNames{"Albums", "EPs", "Singles",
-                                                                         "Other"};
+      // Releases are grouped by type, in the same order as groups are declared
+      static constexpr std::array<std::string_view, kGroups> kGroupNames{
+          "Albums", "EPs", "Singles", "Other", "Videos", "Releases", "Playlists"};
 
       for (std::size_t g = 0; g < kGroups; ++g) {
         std::vector<int> members;
@@ -1217,6 +1345,12 @@ void ArtistBrowser::UpdateRows() {
         }
 
         if (members.empty()) continue;
+
+        // Single entry with every video does not need a group
+        if (static_cast<Group>(g) == Group::Videos) {
+          add_release(members.front(), 0);
+          continue;
+        }
 
         rows.push_back(Row{
             .kind = Kind::Group,
@@ -1240,7 +1374,14 @@ void ArtistBrowser::UpdateRows() {
     return row.kind == active->kind && row.index == active->index && row.track == active->track;
   });
 
-  if (it == rows.end() && active->kind == Kind::Track) {
+  // Once more tracks are listed, select the first one of them
+  if (it == rows.end() && active->kind == Kind::More) {
+    it = std::find_if(rows.begin(), rows.end(), [&active](const Row& row) {
+      return row.kind == Kind::Track && row.index == active->index && row.track == active->track;
+    });
+  }
+
+  if (it == rows.end() && (active->kind == Kind::Track || active->kind == Kind::More)) {
     it = std::find_if(rows.begin(), rows.end(), [&active](const Row& row) {
       return row.kind == Kind::Release && row.index == active->index;
     });
@@ -1248,7 +1389,7 @@ void ArtistBrowser::UpdateRows() {
 
   // Or its group, when releases from it are not shown anymore
   const bool in_group = (active->kind == Kind::Release || active->kind == Kind::Track) &&
-                        level_ == Level::Releases && source_ == Source::Artist &&
+                        level_ == Level::Releases && source_ != Source::Playlists &&
                         active->index < static_cast<int>(releases_.size());
 
   if (it == rows.end() && in_group) {
@@ -1286,6 +1427,11 @@ ArtistBrowser::RowState ArtistBrowser::GetRowState(const Row& row) const {
     if (mix_.has_value()) return RowState{.detail = std::to_string(mix_->added) + " added"};
 
     return RowState{};
+  }
+
+  // Release may be too far above to show that more tracks are being listed
+  if (row.kind == Kind::More && loading_ == row.index) {
+    return RowState{.detail = std::string{spinner_frame(job_.GetElapsed())}};
   }
 
   if (row.kind != Kind::Release && row.kind != Kind::Track) return RowState{};
@@ -1344,15 +1490,17 @@ ArtistBrowser::RowState ArtistBrowser::GetRowState(const Row& row) const {
 /* ********************************************************************************************** */
 
 std::string ArtistBrowser::GetHeader() const {
-  if (level_ == Level::Releases && source_ != Source::Playlists && owner_.has_value()) {
-    const std::string& name =
-        source_ == Source::Artist ? artists_.at(*owner_).name : channels_.at(*owner_).name;
+  if (level_ == Level::Releases && source_ == Source::Channel) return channels_.at(*owner_).name;
+
+  if (level_ == Level::Releases && source_ == Source::Artist) {
     const int count = CountVisibleReleases();
 
-    return name + " · " + std::to_string(count) + (count == 1 ? " release" : " releases");
+    return artists_.at(*owner_).name + " · " + std::to_string(count) +
+           (count == 1 ? " release" : " releases");
   }
 
   if (level_ == Level::Releases) return "Playlists for \"" + query_ + "\"";
+  if (level_ == Level::Channels && IsSingleChannel()) return "YouTube channel";
   if (level_ == Level::Channels) return "Channels for \"" + query_ + "\"";
 
   return "Artists for \"" + query_ + "\"";

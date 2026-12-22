@@ -198,8 +198,8 @@ class PlaylistDialog : public Dialog {
   bool IsSearchAvailable() const { return static_cast<bool>(search_cbs_.search_artists); }
 
   /**
-   * @brief Handle text submitted by user: add a single song, start importing songs from playlist
-   * (both from URL), or search for an artist (any other text)
+   * @brief Handle text submitted by user: add a single song, start importing songs from playlist or
+   * browse a channel (all of them from URL), or search for an artist (any other text)
    * @param text YouTube URL or artist name
    * @return Result from text (pending while playlist is being imported or artist is searched)
    */
