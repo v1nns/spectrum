@@ -28,6 +28,7 @@ using ::testing::Eq;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::Optional;
 using ::testing::StrEq;
 
 /**
@@ -436,6 +437,33 @@ TEST_F(YtDlpWrapperTest, ParseInfoWithoutAudioStream) {
 
   // Invalid output
   EXPECT_EQ(ParseInfo("ERROR: Unsupported URL", song), error::kStreamFetchFailed);
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(YtDlpWrapperTest, GetChannelFromUrl) {
+  EXPECT_THAT(util::GetYoutubeChannel("https://www.youtube.com/channel/UCq19-LqvG35A_x/videos"),
+              Optional(StrEq("UCq19-LqvG35A_x")));
+
+  // Tab and query are not part of it
+  EXPECT_THAT(util::GetYoutubeChannel("https://www.youtube.com/@daftpunk"),
+              Optional(StrEq("@daftpunk")));
+  EXPECT_THAT(util::GetYoutubeChannel("youtube.com/@sigur.rós/releases"),
+              Optional(StrEq("@sigur.rós")));
+  EXPECT_THAT(util::GetYoutubeChannel("https://youtube.com/@daftpunk?si=abc"),
+              Optional(StrEq("@daftpunk")));
+
+  EXPECT_THAT(util::GetYoutubeChannel("https://www.youtube.com/c/daftpunk/featured"),
+              Optional(StrEq("c/daftpunk")));
+  EXPECT_THAT(util::GetYoutubeChannel("https://www.youtube.com/user/daftpunk"),
+              Optional(StrEq("user/daftpunk")));
+
+  // Not a channel, or not from YouTube
+  EXPECT_THAT(util::GetYoutubeChannel("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+              Eq(std::nullopt));
+  EXPECT_THAT(util::GetYoutubeChannel("https://youtu.be/dQw4w9WgXcQ"), Eq(std::nullopt));
+  EXPECT_THAT(util::GetYoutubeChannel("https://example.com/youtube.com/@daftpunk"),
+              Eq(std::nullopt));
 }
 
 /* ********************************************************************************************** */
@@ -1133,15 +1161,25 @@ esac)sh");
 
 TEST_F(YtDlpProgramTest, ExtractReleasesFromChannel) {
   InstallProgram(R"sh(
-[ "$5" = "https://www.youtube.com/channel/UCq1/releases" ] || exit 3
-printf '%s' '{"entries": [
+case "$5" in
+  https://www.youtube.com/channel/UCq1/releases) ;;
+  https://www.youtube.com/@radiohead/releases) ;;
+  https://www.youtube.com/c/radiohead/releases) ;;
+  *) exit 3 ;;
+esac
+printf '%s' '{"channel": "Radiohead", "entries": [
   {"id": "OLAK5uy_2", "title": "In Rainbows", "url": "https://www.youtube.com/playlist?list=OLAK5uy_2"}
 ]}')sh");
 
   std::vector<model::YoutubeRelease> releases;
-  ASSERT_EQ(driver::YtDlpWrapper::ExtractReleases("UCq1", releases), error::kSuccess);
-  EXPECT_THAT(releases,
-              ElementsAre(model::YoutubeRelease{.id = "OLAK5uy_2", .title = "In Rainbows"}));
+
+  // By its identifier, handle or custom path
+  for (const std::string channel : {"UCq1", "@radiohead", "c/radiohead"}) {
+    releases.clear();
+    ASSERT_EQ(driver::YtDlpWrapper::ExtractReleases(channel, releases), error::kSuccess);
+    EXPECT_THAT(releases, ElementsAre(model::YoutubeRelease{
+                              .id = "OLAK5uy_2", .title = "In Rainbows", .uploader = "Radiohead"}));
+  }
 
   // Channel without releases does not even have a tab for them, which is not an error
   InstallProgram(
@@ -1153,6 +1191,42 @@ printf '%s' '{"entries": [
   InstallProgram(
       R"sh(echo "ERROR: [youtube:tab] Sign in to confirm you’re not a bot. Use" >&2; exit 1)sh");
   EXPECT_EQ(driver::YtDlpWrapper::ExtractReleases("UCq1", releases), error::kStreamBlocked);
+}
+
+/* ********************************************************************************************** */
+
+TEST_F(YtDlpProgramTest, ExtractPlaylistsAndVideosFromChannel) {
+  InstallProgram("echo \"$*\" >> " + (dir / "calls").string() + R"sh(
+case "$*" in
+  */playlists) printf '%s' '{"channel": "KEXP", "entries": [
+    {"id": "PL1", "title": "Street Sounds", "uploader": "Playlist",
+     "url": "https://www.youtube.com/playlist?list=PL1"}]}' ;;
+  *) printf '%s' '{"channel": "KEXP", "entries": [
+    {"id": "aaaaaaaaaaa", "title": "Resavoir - Cumulonimbus", "duration": 316}]}' ;;
+esac)sh");
+
+  // Entry has a label instead of who created it, which is only told by the list itself
+  std::vector<model::YoutubeRelease> playlists;
+  ASSERT_EQ(driver::YtDlpWrapper::ExtractChannelPlaylists("@kexp", playlists), error::kSuccess);
+  EXPECT_THAT(playlists, ElementsAre(model::YoutubeRelease{
+                             .id = "PL1", .title = "Street Sounds", .uploader = "KEXP"}));
+
+  std::vector<model::Song> videos;
+  ASSERT_EQ(driver::YtDlpWrapper::ExtractChannelVideos("@kexp", videos, 100, 50), error::kSuccess);
+  ASSERT_THAT(videos.size(), Eq(1));
+  EXPECT_THAT(videos.front().title, StrEq("Cumulonimbus"));
+  EXPECT_THAT(videos.front().duration, Eq(316));
+
+  EXPECT_THAT(GetCalls(),
+              ElementsAre(HasSubstr("--no-warnings -- https://www.youtube.com/@kexp/playlists"),
+                          HasSubstr("--playlist-start 101 --playlist-end 150 -- "
+                                    "https://www.youtube.com/@kexp/videos")));
+
+  // Channel that does not exist is an error, unlike a channel without any video
+  InstallProgram(
+      R"sh(echo "ERROR: [youtube:tab] @kexq/videos: HTTP Error 404: Not Found" >&2; exit 1)sh");
+  EXPECT_EQ(driver::YtDlpWrapper::ExtractChannelVideos("@kexq", videos, 0, 50),
+            error::kStreamFetchFailed);
 }
 
 /* ********************************************************************************************** */

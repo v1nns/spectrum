@@ -71,7 +71,7 @@ struct YoutubeChannel {
 struct YoutubeRelease {
   std::string id;        //!< Playlist identifier (e.g. "OLAK5uy_..." for an album)
   std::string title;     //!< Release or playlist title
-  std::string uploader;  //!< Who created playlist (empty for releases from artist channel)
+  std::string uploader;  //!< Who created playlist (or name of channel that release is from)
 
   //! Overloaded operators
   friend bool operator==(const YoutubeRelease& lhs, const YoutubeRelease& rhs) {

@@ -7,6 +7,7 @@
 #define INCLUDE_UTIL_URL_H_
 
 #include <cctype>
+#include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
@@ -43,6 +44,27 @@ inline bool IsYoutubePlaylistUrl(const std::string& url) {
 inline bool IsYoutubeMixUrl(const std::string& url) {
   static const std::regex mix(R"([?&]list=RD[\w-]+)");
   return IsYoutubeUrl(url) && std::regex_search(url, mix);
+}
+
+/**
+ * @brief Get channel from YouTube URL, whatever tab it points to (e.g.
+ * "https://www.youtube.com/@daftpunk/videos" turns into "@daftpunk")
+ * @param url URL to check
+ * @return Channel identifier (e.g. "UCq19-LqvG35A-30oyAiPiqA"), its handle (e.g. "@daftpunk") or
+ * its old custom path (e.g. "c/daftpunk" or "user/daftpunk"), otherwise nothing if URL is not from
+ * a channel
+ */
+inline std::optional<std::string> GetYoutubeChannel(const std::string& url) {
+  static const std::regex prefix(R"(^(https?://)?(www\.)?youtube\.com/)");
+  static const std::regex channel(R"(^(?:channel/(UC[\w-]+)|(@[^/?#]+|(?:c|user)/[^/?#]+)))");
+
+  std::smatch match;
+  if (!std::regex_search(url, match, prefix)) return std::nullopt;
+
+  const std::string path = match.suffix();
+  if (!std::regex_search(path, match, channel)) return std::nullopt;
+
+  return match[1].matched ? match[1].str() : match[2].str();
 }
 
 /**

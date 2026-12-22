@@ -154,23 +154,54 @@ error::Code YtDlpWrapper::SearchArtists(const std::string& query,
 
 /* ********************************************************************************************** */
 
-error::Code YtDlpWrapper::ExtractReleases(const std::string& channel_id,
+error::Code YtDlpWrapper::ExtractReleases(const std::string& channel,
                                           std::vector<model::YoutubeRelease>& releases,
                                           const std::atomic<bool>* cancel) {
-  INFO("Extract releases from channel=", channel_id);
-  const std::string url = "https://www.youtube.com/channel/" + channel_id + "/releases";
+  releases.clear();
+  return ListChannelTab(
+      channel, "releases", 0,
+      [&releases](const nlohmann::json& info) { return ParseReleases(info, releases); }, cancel);
+}
 
-  error::Code result = ListEntries(
-      url, 0, [&releases](const nlohmann::json& info) { return ParseReleases(info, releases); },
-      cancel);
+/* ********************************************************************************************** */
 
-  // Channel without any release does not even have the tab listing them
-  if (result == error::kStreamUnavailable) {
-    releases.clear();
-    return error::kSuccess;
-  }
+error::Code YtDlpWrapper::ExtractChannelPlaylists(const std::string& channel,
+                                                  std::vector<model::YoutubeRelease>& playlists,
+                                                  const std::atomic<bool>* cancel) {
+  playlists.clear();
+  return ListChannelTab(
+      channel, "playlists", 0,
+      [&playlists](const nlohmann::json& info) { return ParseReleases(info, playlists); }, cancel);
+}
 
-  return result;
+/* ********************************************************************************************** */
+
+error::Code YtDlpWrapper::ExtractChannelVideos(const std::string& channel,
+                                               std::vector<model::Song>& videos, int skip,
+                                               int max_videos, const std::atomic<bool>* cancel) {
+  videos.clear();
+  return ListChannelTab(
+      channel, "videos", max_videos,
+      [&videos](const nlohmann::json& info) { return ParsePlaylist(info, videos); }, cancel, skip);
+}
+
+/* ********************************************************************************************** */
+
+error::Code YtDlpWrapper::ListChannelTab(
+    const std::string& channel, const std::string& tab, int max_entries,
+    const std::function<error::Code(const nlohmann::json&)>& parse, const std::atomic<bool>* cancel,
+    int skip) {
+  INFO("List ", tab, " from channel=", channel, " skip=", skip);
+
+  // Handle and custom path are already a path in URL, unlike identifier
+  const bool is_path = channel.front() == '@' || channel.find('/') != std::string::npos;
+  const std::string url =
+      "https://www.youtube.com/" + (is_path ? channel : "channel/" + channel) + "/" + tab;
+
+  error::Code result = ListEntries(url, max_entries, parse, cancel, skip);
+
+  // Channel without any entry does not even have the tab listing them
+  return result == error::kStreamUnavailable ? error::kSuccess : result;
 }
 
 /* ********************************************************************************************** */
@@ -551,6 +582,9 @@ error::Code YtDlpWrapper::ParseReleases(const nlohmann::json& info,
 
   std::vector<model::YoutubeRelease> parsed;
 
+  // Entries from channel do not tell who created them, only the list itself does
+  const std::string channel = GetOr<std::string>(info, "channel", "");
+
   for (const auto& entry : *entries) {
     if (!entry.is_object()) continue;
 
@@ -564,7 +598,9 @@ error::Code YtDlpWrapper::ParseReleases(const nlohmann::json& info,
     parsed.push_back(model::YoutubeRelease{
         .id = id,
         .title = title,
-        .uploader = GetOr<std::string>(entry, "uploader", GetOr<std::string>(entry, "channel", "")),
+        .uploader = !channel.empty() ? channel
+                                     : GetOr<std::string>(entry, "uploader",
+                                                          GetOr<std::string>(entry, "channel", "")),
     });
   }
 

@@ -172,14 +172,39 @@ class YtDlpWrapper : public web::StreamFetcher {
 
   /**
    * @brief Extract releases (albums, EPs and singles) from the given channel, as listed by YouTube
-   * @param channel_id Channel identifier
+   * @param channel Channel identifier, handle or custom path (see util::GetYoutubeChannel)
    * @param releases List of releases (out), empty when channel does not have any
    * @param cancel Flag to cancel extraction while it is running (optional)
    * @return Error code from operation
    */
-  static error::Code ExtractReleases(const std::string& channel_id,
+  static error::Code ExtractReleases(const std::string& channel,
                                      std::vector<model::YoutubeRelease>& releases,
                                      const std::atomic<bool>* cancel = nullptr);
+
+  /**
+   * @brief Extract playlists created by the given channel
+   * @param channel Channel identifier, handle or custom path (see util::GetYoutubeChannel)
+   * @param playlists List of playlists (out), empty when channel does not have any
+   * @param cancel Flag to cancel extraction while it is running (optional)
+   * @return Error code from operation
+   */
+  static error::Code ExtractChannelPlaylists(const std::string& channel,
+                                             std::vector<model::YoutubeRelease>& playlists,
+                                             const std::atomic<bool>* cancel = nullptr);
+
+  /**
+   * @brief Extract videos uploaded by the given channel (newest first), a few at a time
+   * @param channel Channel identifier, handle or custom path (see util::GetYoutubeChannel)
+   * @param videos List of videos (out), empty when channel does not have any (or any other)
+   * @param skip Number of videos skipped from the start
+   * @param max_videos Maximum number of videos to list
+   * @param cancel Flag to cancel extraction while it is running (optional)
+   * @return Error code from operation
+   */
+  static error::Code ExtractChannelVideos(const std::string& channel,
+                                          std::vector<model::Song>& videos, int skip,
+                                          int max_videos,
+                                          const std::atomic<bool>* cancel = nullptr);
 
   /**
    * @brief Search YouTube for playlists with albums from the given artist (created by anyone, used
@@ -233,6 +258,21 @@ class YtDlpWrapper : public web::StreamFetcher {
   /* ******************************************************************************************** */
   //! Internal methods
  private:
+  /**
+   * @brief List entries from a single tab of channel (which only exists when it has any entry)
+   * @param channel Channel identifier, handle or custom path (see util::GetYoutubeChannel)
+   * @param tab Tab name in URL (e.g. "releases")
+   * @param max_entries Maximum number of entries to list (zero for no limit)
+   * @param parse Function to parse entries (not called when channel does not have this tab)
+   * @param cancel Flag to cancel it while it is running (optional)
+   * @param skip Number of entries skipped from the start
+   * @return Error code from operation (success when channel does not have this tab)
+   */
+  static error::Code ListChannelTab(const std::string& channel, const std::string& tab,
+                                    int max_entries,
+                                    const std::function<error::Code(const nlohmann::json&)>& parse,
+                                    const std::atomic<bool>* cancel, int skip = 0);
+
   //! Maximum number of songs with information kept
   static constexpr size_t kMaxSongsKept = 64;
 
